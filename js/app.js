@@ -211,6 +211,15 @@
     setTimeout(() => el.classList.add('out'), kind === 'error' ? 6000 : 2600);
     setTimeout(() => el.remove(), kind === 'error' ? 6400 : 3000);
   }
+  // A message about ANOTHER chat with an "Open" button. The desk never switches chats by itself: that sent
+  // replies typed for one customer into another customer's chat (2026-11-29, ChatGPT link to the wrong person).
+  function toastOpen(msg, contact) {
+    const el = h('div', { class: 'toast error toast-open', role: 'alert' }, h('span', null, msg),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { el.remove(); openChat(contact); scrollRowIntoView(contact); } }, 'Open chat'));
+    $('#toasts').append(el);
+    setTimeout(() => el.classList.add('out'), 12000);
+    setTimeout(() => el.remove(), 12400);
+  }
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16)));
   function store(key, val) {
     try {
@@ -1484,11 +1493,14 @@
     if (n && n.contact !== contact) { openChat(n.contact); scrollRowIntoView(n.contact); }
     else closeChat();
   }
-  // Back to a chat the server would not solve, unless the user is already typing a reply somewhere else.
-  function backTo(contact) {
-    if (S.active && S.active.contact === contact) { pollChat(); return; }
-    if (api.isTyping()) return;
-    openChat(contact); scrollRowIntoView(contact);
+  // A chat the server would not solve. Its row is back in the list; the desk only switches to it when nobody
+  // has moved on yet (no chat open). Otherwise the person is already working on the next chat, and switching
+  // under them sent their next reply to this customer, so an "Open chat" button is offered instead.
+  // `msg` = what to tell them; `go` = an explicit choice ("Go back and help the customer").
+  function backTo(contact, msg, go = false) {
+    if (S.active && S.active.contact === contact) { pollChat(); if (msg) toast(msg, 'error'); return; }
+    if (go || !S.active) { if (msg) toast(msg, 'error'); openChat(contact); scrollRowIntoView(contact); return; }
+    toastOpen(msg || 'This chat is back in your list', contact);
   }
   function scrollRowIntoView(contact) {
     const el = rowEls.get(contact);
@@ -1535,8 +1547,8 @@
     };
     if (res.error) { drop(`${name} not solved: ${res.error.message}`); return; }
     if (res.action === 'blocked') {
-      drop(res.message ? `${name} not solved — ${res.message}` : `Can't solve ${name}: ${(res.reasons || []).map((r) => GATE_TEXT[r] || r).join(' ')}`);
-      backTo(contact);
+      drop(null);
+      backTo(contact, res.message ? `${name} not solved — ${res.message}` : `Can't solve ${name}: ${(res.reasons || []).map((r) => GATE_TEXT[r] || r).join(' ')}`);
       return;
     }
     if (res.stop) { drop(null); stopWarning(res, contact, name); return; }
@@ -1551,8 +1563,8 @@
     const after = () => { if (S.active && S.active.contact === contact) pollChat(); refreshList(); };
     const failed = (e, what) => {
       const wrote = e.body && e.body.customer_wrote;
-      toast(wrote ? `${name} wrote again just now — read it first` : `${name} not ${what}: ${e.message}`, 'error');
-      if (wrote) openChat(contact);
+      if (wrote) backTo(contact, `${name} wrote again just now — read it first`);
+      else toast(`${name} not ${what}: ${e.message}`, 'error');
     };
     if (plan.action === 'resolve') {
       const c = plan.closer, request_id = uuid();
@@ -1601,7 +1613,7 @@
     const KIND = { still_broken: 'The customer says it is still not working', unanswered_question: 'The customer asked something and nobody answered', waiting_delivery: 'The customer is waiting for something they paid for or were promised' };
     const HOLD_MS = 3000;
     let timer = null;
-    const back = h('button', { class: 'btn primary sw-back', onclick: () => { closeModal(); toast(`${name} stays in Unresolved`); backTo(contact); } }, 'Go back and help the customer', h('kbd', null, 'Esc'));
+    const back = h('button', { class: 'btn primary sw-back', onclick: () => { closeModal(); toast(`${name} stays in Unresolved`); backTo(contact, null, true); } }, `Go back to ${name}`, h('kbd', null, 'Esc'));
     const fill = h('i', { class: 'sw-fill' });
     const hold = h('button', { class: 'btn sw-hold', type: 'button', 'aria-label': 'Hold 3 seconds to approve' }, fill, h('span', null, 'Hold 3 seconds to approve'));
     const stop = () => { clearTimeout(timer); timer = null; hold.classList.remove('holding'); };
@@ -1643,7 +1655,10 @@
             ...(opt.v6_plan ? { v6_plan: opt.v6_plan } : {}) });
           await labelComplete(contact);
         }
-        catch (e) { toast(e.body && e.body.customer_wrote ? `${name} wrote again just now — read it first` : `${name} not ${opt.sales ? 'completed' : 'solved'}: ${e.message}`, 'error'); if (e.body && e.body.customer_wrote) openChat(contact); }
+        catch (e) {
+          if (e.body && e.body.customer_wrote) backTo(contact, `${name} wrote again just now — read it first`);
+          else toast(`${name} not ${opt.sales ? 'completed' : 'solved'}: ${e.message}`, 'error');
+        }
         if (S.active && S.active.contact === contact) pollChat();
         refreshList();
       },
@@ -2351,7 +2366,8 @@
   // ---- composer
 
   function renderComposer() {
-    const ta = h('textarea', { id: 'reply', rows: 1, placeholder: 'Write a reply…  (/ for quick replies)', value: S.active.draft || '' });
+    // the box belongs to this chat: sendReply refuses if it is ever shown under another one
+    const ta = h('textarea', { id: 'reply', rows: 1, placeholder: 'Write a reply…  (/ for quick replies)', value: S.active.draft || '', 'data-contact': S.active.contact });
     ta.addEventListener('input', () => {
       autosize(ta); updateSend(); saveDraft(ta.value); if (ta.value === '/') { ta.value = ''; openQuick(); }
       // colleagues see "… is replying" (only the fact that this box is being typed in is sent)
@@ -2436,6 +2452,7 @@
   async function sendReply() {
     const ta = $('#reply');
     if (!ta || !S.active || !S.active.data) return;
+    if (ta.dataset.contact !== S.active.contact || S.active.data.conv.contact !== S.active.contact) { toast('This chat just changed: check who you are writing to, then send again', 'error'); return; }
     const text = ta.value.trim();
     if (!text || text.length > maxLen()) return;
     const p = { request_id: uuid(), text, status: 'sending', at: now() };
@@ -2451,19 +2468,38 @@
     try {
       let r = null;
       if (p.media) await api.call('send_media', { contact: a.contact, request_id: p.request_id, ...p.media });
-      else r = await api.call('send', { contact: a.contact, text: p.text, request_id: p.request_id });
+      else {
+        try { r = await api.call('send', { contact: a.contact, text: p.text, request_id: p.request_id, ...(p.confirmOwner ? { confirm_owner: true } : {}) }); }
+        catch (e) {
+          // The server checks whose link this is (ChatGPT portal / Anghami invite): another customer's → ask first.
+          const o = e.status === 409 && e.body && e.body.owner_mismatch;
+          if (!o) throw e;
+          const who = a.data ? displayName(a.data.conv) : a.contact;
+          const owner = `${o.name ? o.name + ' · ' : ''}${/^(ig|tt)_/.test(o.owner) ? o.owner : '…' + String(o.owner).slice(-4)}`;
+          if (!confirm(`STOP: this ${o.kind} belongs to another customer (${owner}).\n\nYou are sending it to ${who} (…${a.contact.slice(-4)}).\n\nSend it to ${who} anyway?`)) {
+            throw Object.assign(new Error(`not sent: this ${o.kind} belongs to ${owner}`), { status: 409, quiet: true });
+          }
+          p.confirmOwner = true;
+          r = await api.call('send', { contact: a.contact, text: p.text, request_id: p.request_id, confirm_owner: true });
+        }
+      }
       a.pending = a.pending.filter((x) => x !== p);
       if (r && r.sale) saleBell(a.contact, r.sale);
       if (S.active === a) await pollChat();
       refreshList();
     } catch (e) {
       p.status = 'failed'; p.error = e.message;
-      api.report('send', p.media ? `${p.media.kind} not sent` : 'text not sent', { status: e.status, err: String(e.message).slice(0, 200) });
+      if (!e.quiet) api.report('send', p.media ? `${p.media.kind} not sent` : 'text not sent', { status: e.status, err: String(e.message).slice(0, 200) });
       if (S.active === a) renderMessages(false);
-      toast(`Not sent: ${e.message}`, 'error');
+      toast(e.quiet ? e.message : `Not sent: ${e.message}`, 'error');
     }
   }
-  function retry(p) { p.status = 'sending'; p.request_id = uuid(); p.at = now(); renderMessages(true); deliver(p, S.active); }
+  // a retry goes to the chat the message was written in, whatever is on screen
+  function retry(p) {
+    const a = S.active && S.active.pending.includes(p) ? S.active : null;
+    if (!a) return;
+    p.status = 'sending'; p.request_id = uuid(); p.at = now(); renderMessages(true); deliver(p, a);
+  }
   function dropPending(p) { S.active.pending = S.active.pending.filter((x) => x !== p); renderMessages(false); }
 
   // ---- photos, files, voice notes (WhatsApp)
@@ -2477,14 +2513,16 @@
     if (isSocial(S.active.data.conv)) return toast('Photos and files can only be sent on WhatsApp', 'error');
     if (f.size > MEDIA_MAX) return toast('Files must be under 15 MB', 'error');
     const isImg = /^image\/(jpeg|png|webp)$/.test(f.type);
-    if (!confirm(`Send ${isImg ? 'this photo' : `“${f.name}”`} to ${displayName(S.active.data.conv)}?`)) return;
+    const a = S.active; // the chat named in the question below gets the file, even if the screen changes meanwhile
+    if (!confirm(`Send ${isImg ? 'this photo' : `“${f.name}”`} to ${displayName(a.data.conv)}?`)) return;
+    if (S.active !== a) return toast('The chat changed: nothing was sent', 'error');
     const url = URL.createObjectURL(f);
     const p = { request_id: uuid(), text: '', status: 'sending', at: now(),
       preview: isImg ? h('img', { src: url, class: 'media-img', alt: '' }) : h('span', { class: 'doc' }, icon('file', 'sm'), f.name),
       media: { kind: isImg ? 'image' : 'document', mime: f.type || 'application/octet-stream', filename: f.name, base64: await toB64(f) } };
-    S.active.pending.push(p);
-    renderMessages(true);
-    deliver(p, S.active);
+    a.pending.push(p);
+    if (S.active === a) renderMessages(true);
+    deliver(p, a);
   }
 
   // Voice notes: js/voice.js records them (always OGG/Opus mono, checked before sending).
