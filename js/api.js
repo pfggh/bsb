@@ -186,6 +186,8 @@
     return r.me;
   }
   function signOut() { setToken(''); }
+  // Who is signed in here, as a short fingerprint of the token (known before the first answer arrives).
+  function ident() { let x = 5381; for (const ch of getToken()) x = ((x * 33) ^ ch.charCodeAt(0)) >>> 0; return x.toString(36); }
   const hasToken = () => TOKEN_RE.test(getToken());
 
   // Media: our own copy (Supabase storage, or /media/ in the demo) first, then the link BSB /
@@ -197,5 +199,5 @@
     return null;
   }
 
-  window.DeskApi = { call, signIn, signOut, hasToken, ApiError, mediaSource, setChat, noteTyping, isTyping, setKudos, listen, report, flushDiag };
+  window.DeskApi = { call, signIn, signOut, hasToken, ident, ApiError, mediaSource, setChat, noteTyping, isTyping, setKudos, listen, report, flushDiag };
 })();
