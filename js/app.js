@@ -241,7 +241,7 @@
     moreOpen: store('desk_more') === true,
     q: '',
     chats: [], more: false, loadingMore: false, listSeq: 0,
-    active: null,       // { contact, data, pending: [], customer, draft }
+    active: null,       // { contact, data, customer, draft } (unsent messages: outbox)
     canned: [], closers: [],
     skew: 0,
     details: store('desk_details2') === true,
@@ -491,6 +491,7 @@
     $('#login').hidden = true;
     $('#app').hidden = false;
     bindUi();
+    loadOutbox();
     api.listen(onAnswer);
     // the voice recorder's scripts, ahead of the first mic click
     setTimeout(() => { if (window.DeskVoice && window.DeskVoice.support().engines.includes('wasm')) window.DeskVoice.preload().catch(() => {}); }, 3000);
@@ -517,6 +518,7 @@
       if (e.status === 401) { api.signOut(); return showLogin(e.message); }
       toast(`Could not load: ${e.message}`, 'error');
     }
+    outboxNotice();
     const m = location.hash.match(/^#c=([0-9a-z_]+)$/i);
     if (m) openChat(m[1]);
     window.addEventListener('hashchange', () => { const x = location.hash.match(/^#c=([0-9a-z_]+)$/i); if (x) openChat(x[1]); });
@@ -881,7 +883,7 @@
     const unsolved = todo(c.sys);
     const late = unsolved && c.sys.kind === 'support' && c.last_in_at && now() - Date.parse(c.last_in_at) > LATE_MS;
     return JSON.stringify([unsolved, c.name, c.handle, c.channel, c.line, c.last_at, c.last_dir, c.last_by, c.last_text, c.unread, c.unread_n,
-      c.sys && c.sys.kind, c.sys && c.sys.status, c.labels, c.last_in_at, listTime(c.last_at), !!late, S.metaVer, S.me && S.me.name, !!c.scheduled, c.fu_alert || '', heldBy(c) || '', c.sys && c.sys.hold ? c.sys.hold.reason || '' : '', v6Key(c)]);
+      c.sys && c.sys.kind, c.sys && c.sys.status, c.labels, c.last_in_at, listTime(c.last_at), !!late, S.metaVer, S.me && S.me.name, !!c.scheduled, c.fu_alert || '', heldBy(c) || '', c.sys && c.sys.hold ? c.sys.hold.reason || '' : '', v6Key(c), failedCount(c.contact)]);
   }
   // An admin sent this chat back and nobody has replied to the customer since.
   function heldBy(c) {
@@ -904,7 +906,8 @@
           sb, rowDot(c)),
         held ? h('div', { class: 'row-held', title: `${held} sent this chat back. Reply to the customer before completing it again.` },
           icon('warn', 'xs'), h('b', null, `Sent back by ${held}`), c.sys.hold.reason ? h('span', null, c.sys.hold.reason) : null) : null,
-        c.fu_alert || (c.v6 && ((c.v6.alerts || []).length || c.v6.state)) || (c.labels && c.labels.length) ? h('div', { class: 'row-chips' },
+        c.fu_alert || (c.v6 && ((c.v6.alerts || []).length || c.v6.state)) || (c.labels && c.labels.length) || failedCount(c.contact) ? h('div', { class: 'row-chips' },
+          failedCount(c.contact) ? h('span', { class: 'fu-chip paid', title: 'A message you wrote here was not sent. Open the chat and press retry.' }, icon('warn', 'xs'), 'Not sent') : null,
           v6Chips(c),
           c.fu_alert === 'says_paid' ? h('span', { class: 'fu-chip paid', title: 'The customer says they paid. Check the payment and activate.' }, icon('warn', 'xs'), 'Says paid')
             : c.fu_alert === 'plan_chosen' ? h('span', { class: 'fu-chip', title: 'The customer chose a plan and is waiting for the payment details.' }, icon('check', 'xs'), 'Ready to pay') : null,
@@ -1085,12 +1088,13 @@
     if (!voiceMayLeave()) return;
     S.detailsNarrow = false;
     DeskApi.setChat(contact);
-    const a = S.active = { contact, data: null, pending: [], customer: null, draft: (store('desk_drafts') || {})[contact] || '',
+    const a = S.active = { contact, data: null, customer: null, draft: (store('desk_drafts') || {})[contact] || '',
       nodes: new Map(), media: new Map(), sig: '', srvSig: null };
     history.replaceState(null, '', `#c=${contact}`);
     markActiveRow(contact);
     renderChatSkeleton(S.chats.find((x) => x.contact === contact));
     showChatPane();
+    hydrate(contact);
     // A chat seen (or prefetched) in the last minute shows at once; the poll below refreshes it.
     const hit = chatCache.get(contact);
     if (hit && Date.now() - hit.at < 60000) { a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.loaded = hit.d.messages.length; renderChat(true); }
@@ -1523,7 +1527,7 @@
     if (hiding.has(contact)) return; // V pressed twice: the first one is on its way
     const name = displayName(a.data.conv);
     const t = a.data.thread;
-    const inflight = a.pending.filter((x) => x.status === 'sending' && x.done).map((x) => x.done);
+    const inflight = unsent(contact).filter((x) => x.status === 'sending' && x.done).map((x) => x.done);
     // An admin sent this chat back and nobody replied since: the server refuses, so say it right here.
     if (t && t.status === 'open' && t.hold && !t.hold.replied && !isAdmin() && !inflight.length) {
       toast(`Not solved — ${t.hold.by || 'An admin'} sent this chat back: reply to the customer first`, 'error');
@@ -1894,10 +1898,21 @@
     const items = [];
     for (const m of d.messages) if (!attached.has(m.id)) items.push({ ts: Date.parse(m.ts), kind: 'm', m });
     for (const e of d.events) items.push({ ts: Date.parse(e.at), kind: 'e', e });
-    const sentIds = new Set();
-    for (const s of d.sends) { sentIds.add(s.request_id); items.push({ ts: Date.parse(s.at), kind: 's', s }); }
-    for (const p of S.active.pending) if (!sentIds.has(p.request_id)) items.push({ ts: p.at, kind: 'p', p });
+    const sendById = new Map(d.sends.map((s) => [s.request_id, s]));
+    const mine = [], replaced = new Set();
+    for (const p of unsent(S.active.contact)) {
+      const s = sendById.get(p.request_id);
+      if (p.status === 'failed' && (s ? s.status === 'sent' : arrived(d, p))) { forget(p); continue; } // it did reach the customer
+      if (s && !(s.status === 'failed' && p.status === 'failed')) continue; // the server's own line shows it
+      if (s) replaced.add(s.request_id);  // ours has the retry button
+      mine.push(p);
+    }
+    for (const s of d.sends) if (!replaced.has(s.request_id)) items.push({ ts: Date.parse(s.at), kind: 's', s });
+    for (const p of mine) if (p.status !== 'failed') items.push({ ts: p.at, kind: 'p', p });
     items.sort((x, y) => x.ts - y.ts);
+    // unsent ones stay at the bottom, under newer messages, where they cannot be missed
+    const lastAt = items.length ? items[items.length - 1].ts : 0;
+    for (const p of mine) if (p.status === 'failed') items.push({ ts: Math.max(p.at, lastAt), kind: 'p', p });
     const threads = new Map((d.threads || []).map((t) => [t.id, t]));
 
     // Keyed rendering: every line has a key (message id, send request id, day, …) and a
@@ -1958,7 +1973,7 @@
         if (s.media && s.media.url) noteSrc(`s:${s.request_id}`, s.media.url);
       } else {
         const p = it.p;
-        put(`p:${p.request_id}`, JSON.stringify([p.status, p.error, p.text, first]), () => pendingBubble(p, first), true);
+        put(`p:${p.id}`, JSON.stringify([p.status, p.error, p.text, first, !!p.preview, !!p.lost, p.at]), () => pendingBubble(p, first), true);
       }
     }
     for (const f of d.scheduled || []) put(`f:${f.id}`, JSON.stringify([f.body, f.due_at]), () => scheduledLine(f));
@@ -2294,9 +2309,13 @@
         failed ? h('span', { class: 'bad' }, ` not sent: ${s.error || 'error'}`) : s.status === 'sending' ? ' sending…' : h('span', { class: 'st', title: 'Sent; waiting for BSB to confirm' }, '✓')));
   }
   function pendingBubble(p, first) {
-    return h('div', { class: `msg out pending ${p.status}${first ? ' first' : ''}` }, p.preview || null, p.text ? richText(p.text) : null,
+    const file = p.media && !p.preview ? h('span', { class: 'doc' }, icon('file', 'sm'), p.media.kind === 'voice' ? 'Voice note' : p.media.filename || 'file') : null;
+    return h('div', { class: `msg out pending ${p.status}${first ? ' first' : ''}` }, p.preview || file, p.text ? richText(p.text) : null,
       h('span', { class: 'meta' }, p.status === 'failed'
-        ? [h('span', { class: 'bad' }, `not sent: ${p.error || 'error'} `), h('button', { class: 'link', onclick: () => retry(p) }, 'retry'), ' · ', h('button', { class: 'link', onclick: () => dropPending(p) }, 'discard')]
+        ? [h('span', { class: 'bad' }, `${/^not sent/.test(p.error || '') ? '' : 'not sent: '}${p.error || 'error'} `),
+          h('span', { title: fmtFull.format(new Date(p.at)) }, `written ${fmtTime.format(new Date(p.at))} · ${p.kept ? 'saved on this device ' : ''}`),
+          p.lost ? null : h('button', { class: 'link', onclick: () => retry(p) }, 'retry'), p.lost ? null : ' · ',
+          h('button', { class: 'link', onclick: () => dropPending(p) }, 'discard')]
         : 'sending…'));
   }
   function richText(text) {
@@ -2456,51 +2475,151 @@
     const text = ta.value.trim();
     if (!text || text.length > maxLen()) return;
     const p = { request_id: uuid(), text, status: 'sending', at: now() };
-    S.active.pending.push(p);
+    addPending(p, S.active);
     ta.value = ''; autosize(ta); saveDraft(''); updateSend();
     api.noteTyping(false);
     renderMessages(true);
-    deliver(p, S.active);
+    deliver(p);
   }
+  // ---- unsent messages: in memory per customer (they survive leaving the chat) and saved on this device by
+  // js/outbox.js (they survive a refresh) until the server confirms them or the sender discards them.
+  // p = { id, request_id, contact, name, text, status: 'sending' | 'failed', error, at, first, media?, preview? }
+  const box = window.DeskOutbox;
+  const outbox = [];
+  const unsent = (contact) => outbox.filter((p) => p.contact === contact);
+  const failedCount = (contact) => outbox.reduce((n, p) => n + (p.contact === contact && p.status === 'failed' ? 1 : 0), 0);
+  const onScreen = (p) => !!S.active && S.active.contact === p.contact;
+  function keep(p) {
+    p.kept = box.put({ id: p.id, request_id: p.request_id, owner: api.ident(), contact: p.contact, name: p.name, text: p.text, status: p.status,
+      error: p.error || null, unsure: !!p.unsure, at: p.at, first: p.first,
+      media: p.media ? { kind: p.media.kind, mime: p.media.mime, filename: p.media.filename } : null });
+    if (!p.kept) api.report('send', 'unsent message could not be saved on this device');
+  }
+  function addPending(p, a) {
+    Object.assign(p, { id: p.request_id, contact: a.contact, name: displayName(a.data.conv), first: p.at, live: true });
+    outbox.push(p);
+    keep(p);
+    if (p.media) box.putFile(p.id, p.media.base64).catch((e) => api.report('send', 'unsent file could not be saved on this device', { err: String((e && e.name) || e).slice(0, 80) }));
+  }
+  let outboxPaint = null;
+  function outboxChanged() { // the "Not sent" chips in the list
+    clearTimeout(outboxPaint);
+    outboxPaint = setTimeout(() => { if (S.chats.length) renderList(); }, 0);
+  }
+  function forget(p) {
+    const i = outbox.indexOf(p);
+    if (i >= 0) outbox.splice(i, 1);
+    box.remove(p.id);
+    outboxChanged();
+  }
+  const fromSaved = (e) => ({ ...e, media: e.media || undefined, kept: true, live: false, status: 'failed',
+    // the page was closed while it was on its way: nobody knows yet (a retry is safe, the server knows its id)
+    ...(e.status === 'sending' ? { unsure: true, error: 'the page closed while it was being sent' } : {}) });
+  function loadOutbox() {
+    for (const e of box.mine(api.ident())) outbox.push(fromSaved(e));
+    box.sweep();
+    window.addEventListener('storage', (e) => { if (e.key === box.KEY) syncOutbox(); });
+  }
+  // another tab sent, discarded or failed one
+  function syncOutbox() {
+    const saved = new Map(box.mine(api.ident()).map((e) => [e.id, e]));
+    for (const p of [...outbox]) {
+      if (p.live || !p.kept) continue;
+      const e = saved.get(p.id);
+      if (!e) outbox.splice(outbox.indexOf(p), 1);
+      else if (e.status === 'failed') Object.assign(p, { request_id: e.request_id, error: e.error, unsure: e.unsure, at: e.at });
+    }
+    for (const e of saved.values()) if (e.status === 'failed' && !outbox.some((p) => p.id === e.id)) outbox.push(fromSaved(e));
+    outboxChanged();
+    if (S.active) { hydrate(S.active.contact); renderMessages(false); }
+  }
+  function outboxNotice() {
+    const n = outbox.filter((p) => p.status === 'failed').length;
+    if (!n) return;
+    const last = outbox[outbox.length - 1];
+    outboxChanged();
+    toastOpen(n === 1 ? `A message to ${last.name || last.contact} may not have been sent. It is saved here.` : `${n} messages may not have been sent. They are saved here (chats marked “Not sent”).`, last.contact);
+  }
+  // photos, files and voice notes of a saved message, back from this device
+  async function hydrate(contact) {
+    for (const p of unsent(contact)) {
+      if (!p.media || p.media.base64 || p.lost || p.loading) continue;
+      p.loading = true;
+      const b64 = await box.getFile(p.id);
+      p.loading = false;
+      if (!b64) { p.lost = true; p.error = 'the file is no longer on this device'; }
+      else {
+        p.media.base64 = b64;
+        const bin = atob(b64), u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([u8], { type: p.media.mime }));
+        p.preview = p.media.kind === 'image' ? h('img', { src: url, class: 'media-img', alt: '' })
+          : p.media.kind === 'voice' ? voicePlayer(url, null, 'metadata').el
+          : h('span', { class: 'doc' }, icon('file', 'sm'), p.media.filename);
+      }
+      if (onScreen(p)) renderMessages(false);
+    }
+  }
+  // A lost answer is not a lost message: the same text went out around the moment it was written.
+  // (Text only: one photo cannot be told from another. Those rely on the request id.)
+  function arrived(d, p) {
+    if (p.media || !p.unsure) return false;
+    return d.messages.some((m) => m.dir === 'Outgoing' && (m.text || '').trim() === p.text
+      && [p.first, p.at].some((t) => { const x = Date.parse(m.ts) - t; return x > -60000 && x < 180000; }));
+  }
+
   // p.done: V waits for it, so a reply still on its way counts as answered (never resolves with an error)
-  function deliver(p, a) { p.done = deliverNow(p, a); return p.done; }
-  async function deliverNow(p, a) {
+  function deliver(p) { p.live = true; p.done = deliverNow(p).finally(() => { p.live = false; }); return p.done; }
+  async function deliverNow(p) {
+    // A retry keeps its request id, so a message whose answer was lost is never sent twice. Only when the
+    // server says that attempt failed for good does it get a new one.
+    const post = async (op, body) => {
+      try { return await api.call(op, { contact: p.contact, request_id: p.request_id, ...body }); }
+      catch (e) {
+        if (e.status !== 409 || !/this attempt failed/.test(e.message)) throw e;
+        p.request_id = uuid(); keep(p);
+        return api.call(op, { contact: p.contact, request_id: p.request_id, ...body });
+      }
+    };
     try {
       let r = null;
-      if (p.media) await api.call('send_media', { contact: a.contact, request_id: p.request_id, ...p.media });
+      if (p.media) await post('send_media', { ...p.media });
       else {
-        try { r = await api.call('send', { contact: a.contact, text: p.text, request_id: p.request_id, ...(p.confirmOwner ? { confirm_owner: true } : {}) }); }
+        try { r = await post('send', { text: p.text, ...(p.confirmOwner ? { confirm_owner: true } : {}) }); }
         catch (e) {
           // The server checks whose link this is (ChatGPT portal / Anghami invite): another customer's → ask first.
           const o = e.status === 409 && e.body && e.body.owner_mismatch;
           if (!o) throw e;
-          const who = a.data ? displayName(a.data.conv) : a.contact;
+          const who = p.name || p.contact;
           const owner = `${o.name ? o.name + ' · ' : ''}${/^(ig|tt)_/.test(o.owner) ? o.owner : '…' + String(o.owner).slice(-4)}`;
-          if (!confirm(`STOP: this ${o.kind} belongs to another customer (${owner}).\n\nYou are sending it to ${who} (…${a.contact.slice(-4)}).\n\nSend it to ${who} anyway?`)) {
+          if (!confirm(`STOP: this ${o.kind} belongs to another customer (${owner}).\n\nYou are sending it to ${who} (…${p.contact.slice(-4)}).\n\nSend it to ${who} anyway?`)) {
             throw Object.assign(new Error(`not sent: this ${o.kind} belongs to ${owner}`), { status: 409, quiet: true });
           }
           p.confirmOwner = true;
-          r = await api.call('send', { contact: a.contact, text: p.text, request_id: p.request_id, confirm_owner: true });
+          r = await post('send', { text: p.text, confirm_owner: true });
         }
       }
-      a.pending = a.pending.filter((x) => x !== p);
-      if (r && r.sale) saleBell(a.contact, r.sale);
-      if (S.active === a) await pollChat();
+      forget(p);
+      if (r && r.sale) saleBell(p.contact, r.sale);
+      if (onScreen(p)) await pollChat();
       refreshList();
     } catch (e) {
-      p.status = 'failed'; p.error = e.message;
+      p.status = 'failed'; p.error = e.message; p.unsure = !(e.status >= 400 && e.status < 500) && !/^not sent/.test(e.message); p.live = false;
+      if (outbox.includes(p)) keep(p);
+      outboxChanged();
       if (!e.quiet) api.report('send', p.media ? `${p.media.kind} not sent` : 'text not sent', { status: e.status, err: String(e.message).slice(0, 200) });
-      if (S.active === a) renderMessages(false);
-      toast(e.quiet ? e.message : `Not sent: ${e.message}`, 'error');
+      if (onScreen(p)) { renderMessages(false); toast(e.quiet ? e.message : `Not sent: ${e.message}`, 'error'); }
+      else toastOpen(e.quiet ? e.message : `Not sent to ${p.name || p.contact}: ${e.message}`, p.contact);
     }
   }
   // a retry goes to the chat the message was written in, whatever is on screen
   function retry(p) {
-    const a = S.active && S.active.pending.includes(p) ? S.active : null;
-    if (!a) return;
-    p.status = 'sending'; p.request_id = uuid(); p.at = now(); renderMessages(true); deliver(p, a);
+    if (!outbox.includes(p) || p.live || p.lost) return;
+    if (p.media && !p.media.base64) return; // still being read back
+    Object.assign(p, { status: 'sending', error: null, at: now() });
+    keep(p); outboxChanged(); renderMessages(true); deliver(p);
   }
-  function dropPending(p) { S.active.pending = S.active.pending.filter((x) => x !== p); renderMessages(false); }
+  function dropPending(p) { forget(p); renderMessages(false); }
 
   // ---- photos, files, voice notes (WhatsApp)
 
@@ -2520,9 +2639,9 @@
     const p = { request_id: uuid(), text: '', status: 'sending', at: now(),
       preview: isImg ? h('img', { src: url, class: 'media-img', alt: '' }) : h('span', { class: 'doc' }, icon('file', 'sm'), f.name),
       media: { kind: isImg ? 'image' : 'document', mime: f.type || 'application/octet-stream', filename: f.name, base64: await toB64(f) } };
-    a.pending.push(p);
+    addPending(p, a);
     if (S.active === a) renderMessages(true);
-    deliver(p, a);
+    deliver(p);
   }
 
   // Voice notes: js/voice.js records them (always OGG/Opus mono, checked before sending).
@@ -2662,9 +2781,9 @@
     voiceReset(true);
     const p = { request_id: uuid(), text: '', status: 'sending', at: now(), preview: voicePlayer(url, null, 'metadata').el,
       media: { kind: 'voice', mime: 'audio/ogg', filename: 'voice.ogg', base64: await toB64(r.blob) } };
-    a.pending.push(p);
+    addPending(p, a);
     if (S.active === a) renderMessages(true);
-    deliver(p, a);
+    deliver(p);
   }
 
   // ---- quick replies (the staff's own, desk.quick_replies)
