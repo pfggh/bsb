@@ -11,7 +11,7 @@
   const C = window.DESK;
   const RE = /has sent you a W2W transfer/i;
   const URL_ = `${C.supabaseUrl}/functions/v1/whish_status`;
-  const FAST_MS = 4000;          // while something says Checking…
+  const FAST_MS = 1500;          // while something says Checking… or a screenshot is being read
   const SLOW_MS = 60000;         // re-check "not found" now and then (a late Whish notification can still arrive)
   const state = new Map();       // message id -> { status, amount, currency, at }
   const els = new Map();         // message id -> Set of badge elements on screen
@@ -131,7 +131,7 @@
     if (!els.has(id)) els.set(id, new Set());
     els.get(id).add(b);
     paint(b, state.get(id));
-    schedule(200);
+    schedule(40);                // one request for every badge drawn in this frame
     return b;
   }
 
@@ -187,6 +187,6 @@
     schedule(waiting ? Math.min(FAST_MS * 2 ** Math.min(fails, 4), 60000) : SLOW_MS);
   }
 
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(300); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(40); });
   window.DeskWhish = Object.freeze({ badge, isW2W });
 })();
