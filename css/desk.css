@@ -277,7 +277,45 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .msgs { flex: 1; overflow-y: auto; padding: 16px 6% 10px; display: flex; flex-direction: column; gap: 3px; overscroll-behavior: contain;
   /* the dot pattern is painted by the (opaque) scroller itself, so scrolling stays on the compositor */
   background-color: var(--chat-bg); background-image: radial-gradient(var(--chat-dot) 1px, transparent 1.2px); background-size: 18px 18px; background-attachment: local; }
-.load-older { align-self: center; margin: 4px 0 10px; }
+/* chat history: the first line of a chat (hint / loading / start) and the floating progress pill.
+   overflow-anchor is off because the page keeps the line in view in place itself (js keepAnchor). */
+.msgs { overflow-anchor: none; }
+.hist-top {
+  align-self: center; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+  margin: 2px 0 12px; padding: 6px 12px; border-radius: 999px; font-size: 12px; color: var(--text-2);
+  background: color-mix(in srgb, var(--panel) 82%, transparent); box-shadow: var(--shadow-sm); max-width: 92%;
+}
+.hist-top.hint .hist-arrow { display: inline-block; font-weight: 700; color: var(--accent); animation: histNudge 1.8s ease-in-out infinite; }
+.hist-top.start { color: var(--muted); background: transparent; box-shadow: none; padding: 4px 10px; margin: 6px 0 14px; font-weight: 600; letter-spacing: .01em; }
+.hist-top.start .hist-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .55; }
+.hist-top.err { color: var(--danger); }
+.hist-btn {
+  border: 1px solid var(--border); background: var(--panel); color: var(--accent); font: inherit; font-weight: 600;
+  padding: 3px 10px; border-radius: 999px; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.hist-btn:hover { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.hist-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hist-btn.strong { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.hist-spin {
+  flex: none; width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent); animation: tm-spin .8s linear infinite;
+}
+.hist-float { position: relative; height: 0; z-index: 6; }
+.hist-pill {
+  position: absolute; left: 50%; top: 10px; transform: translate(-50%, -6px); opacity: 0; pointer-events: none;
+  display: flex; align-items: center; gap: 9px; white-space: nowrap; max-width: calc(100% - 24px);
+  padding: 7px 8px 7px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--text);
+  background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+  transition: opacity .22s ease, transform .22s ease;
+}
+.hist-pill > span { overflow: hidden; text-overflow: ellipsis; }
+.hist-float.on .hist-pill { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.hist-float.ok .hist-pill { color: var(--text); padding-right: 14px; }
+.hist-float.ok .hist-pill svg { color: #12b76a; }
+.hist-float.err .hist-pill { color: var(--danger); }
+.hist-sub { color: var(--muted); font-weight: 500; }
+@keyframes histNudge { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .hist-top.hint .hist-arrow { animation: none; } .hist-pill { transition: none; } }
 .day {
   align-self: center; margin: 10px 0 8px; padding: 4px 12px; border-radius: 8px;
   background: var(--panel); color: var(--text-2); font-size: 12px; font-weight: 600; box-shadow: var(--shadow-sm);
