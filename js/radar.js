@@ -141,10 +141,14 @@
     else if (/audio|voice/i.test(type)) kids.push(url ? h('audio', { src: url, controls: true, preload: 'none' }) : h('em', null, 'Voice note'));
     else if (!noType && !/^text$/i.test(type)) kids.push(url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, `Open ${type}`) : h('em', null, `[${type}]`));
     if (!kids.length) kids.push(h('em', null, '[empty]'));
-    return h('div', { class: `tm-b ${mine ? 'out' : 'in'}` }, kids, h('span', { class: 'tm-b-t' }, `${mine && m.by ? m.by + ' · ' : ''}${fTime.format(new Date(m.ts))}`));
+    // lead catcher: why an automatic reply went out (m.ai = 'late' | 'night'); same staff-only notes as in the chat
+    const tip = 'Staff see this note. The customer does not.';
+    const night = mine && m.ai === 'night' ? h('span', { class: 'ai-tag', title: tip }, 'sent by AI') : null;
+    return h('div', { class: `tm-b ${mine ? 'out' : 'in'}` }, kids, h('span', { class: 'tm-b-t' }, mine && m.by ? m.by : null, night, `${mine && (m.by || night) ? ' · ' : ''}${fTime.format(new Date(m.ts))}`),
+      mine && m.ai === 'late' ? h('div', { class: 'ai-note', role: 'note', title: tip }, 'This message was sent by AI because you took too long to reply to this sales lead') : null);
   }
   function timeline(data) {
-    const sends = (data.sends || []).map((s) => ({ dir: 'Outgoing', ts: s.at, text: s.body || s.text || '', by: s.by, media_type: s.media ? s.media.type : null, media: s.media ? s.media.url : null }));
+    const sends = (data.sends || []).map((s) => ({ dir: 'Outgoing', ts: s.at, text: s.body || s.text || '', by: s.by, media_type: s.media ? s.media.type : null, media: s.media ? s.media.url : null, ai: s.ai }));
     const msgs = [...(data.messages || []), ...sends];
     const first = msgs.reduce((t, m) => Math.min(t, Date.parse(m.ts)), Infinity);
     const items = msgs.map((m) => ({ ts: Date.parse(m.ts), el: bubble(m) }));

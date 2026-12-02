@@ -1963,7 +1963,7 @@
       if (it.kind === 'm') {
         const m = it.m, rx = reactions.get(m.id);
         const src = api.mediaSource(m);
-        put(`m:${m.id}`, JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, src ? (src.ours ? 'o' : 'r') : '', m.quoted, m.ad, m.ref, first, rx, serverNew && isVoiceIn(m)]),
+        put(`m:${m.id}`, JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, src ? (src.ours ? 'o' : 'r') : '', m.quoted, m.ad, m.ref, first, rx, serverNew && isVoiceIn(m), m.ai]),
           () => bubble(m, first, rx), m.dir !== 'Outgoing');
         if (m.transcript != null) trSync(m);
         if (src) noteSrc(`m:${m.id}`, src.url);
@@ -2281,13 +2281,17 @@
       : null;
     const rx = reacts && reacts.length ? h('div', { class: 'reacts', title: reacts.map((r) => `${r.out ? 'You' : 'Customer'} ${r.emoji}`).join(', ') }, reacts.map((r) => r.emoji).join('')) : null;
     return h('div', { class: `${cls}${rx ? ' has-react' : ''}`, dataset: { id: m.id } }, ad, quote, mediaEl, mediaEl ? trNode(m) : null,
-      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), meta(m), rx);
+      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), meta(m), out ? aiLate(m.ai) : null, rx);
   }
+  // Lead catcher: why an automatic reply went out (ai = 'late' | 'night', from desk.chat). Only staff see these notes.
+  const AI_TIP = 'Staff see this note. The customer does not.';
+  const aiLate = (ai) => (ai === 'late' ? h('div', { class: 'ai-note', role: 'note', title: AI_TIP }, 'This message was sent by AI because you took too long to reply to this sales lead') : null);
+  const aiNight = (ai) => (ai === 'night' ? h('span', { class: 'ai-tag', title: AI_TIP }, 'sent by AI') : null);
   function meta(m) {
     const out = m.dir === 'Outgoing';
     const st = out ? ({ Read: '✓✓', Played: '✓✓', Delivered: '✓✓', Sent: '✓', Failed: '⚠ failed' }[m.status] || '') : '';
     return h('span', { class: 'meta', title: fmtFull.format(new Date(m.ts)) },
-      out && m.by ? h('span', { class: 'by' }, m.by) : null,
+      out && m.by ? h('span', { class: 'by' }, m.by) : null, out ? aiNight(m.ai) : null,
       fmtTime.format(new Date(m.ts)),
       st ? h('span', { class: `st${m.status === 'Read' || m.status === 'Played' ? ' read' : ''}${m.status === 'Failed' ? ' failed' : ''}` }, st) : null);
   }
@@ -2305,8 +2309,8 @@
       } else ent.el = h('a', { class: 'doc', href: md.url, target: '_blank', rel: 'noopener noreferrer' }, icon('file', 'sm'), md.name || 'file');
     }) : null;
     return h('div', { class: `msg out pending${failed ? ' failed' : ''}${first ? ' first' : ''}` }, mediaEl, s.body ? richText(s.body) : null,
-      h('span', { class: 'meta' }, h('span', { class: 'by' }, s.actor), fmtTime.format(new Date(s.at)),
-        failed ? h('span', { class: 'bad' }, ` not sent: ${s.error || 'error'}`) : s.status === 'sending' ? ' sending…' : h('span', { class: 'st', title: 'Sent; waiting for BSB to confirm' }, '✓')));
+      h('span', { class: 'meta' }, h('span', { class: 'by' }, s.actor), aiNight(s.ai), fmtTime.format(new Date(s.at)),
+        failed ? h('span', { class: 'bad' }, ` not sent: ${s.error || 'error'}`) : s.status === 'sending' ? ' sending…' : h('span', { class: 'st', title: 'Sent; waiting for BSB to confirm' }, '✓')), aiLate(s.ai));
   }
   function pendingBubble(p, first) {
     const file = p.media && !p.preview ? h('span', { class: 'doc' }, icon('file', 'sm'), p.media.kind === 'voice' ? 'Voice note' : p.media.filename || 'file') : null;
