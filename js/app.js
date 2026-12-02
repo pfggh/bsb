@@ -100,6 +100,9 @@
   const fmtWeekday = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short' });
   const fmtDate = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
   const fmtDayLong = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long' });
+  const fmtDayLongY = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const fmtMonthY = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, month: 'short', year: 'numeric' });
+  const fmtDayY = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric' });
   const fmtFull = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: 'h12' });
   // Formatters are built once: an Intl.DateTimeFormat costs far more than formatting with it.
   const fmtDayKey = new Intl.DateTimeFormat('en-CA', { timeZone: TZ });
@@ -125,7 +128,8 @@
     const t = todayKeys();
     if (k === t.today) return 'Today';
     if (k === t.yday) return 'Yesterday';
-    return fmtDayLong.format(d);
+    // older history goes back years: say which year once it is not this one
+    return k.slice(0, 4) === t.today.slice(0, 4) ? fmtDayLong.format(d) : fmtDayLongY.format(d);
   }
   // Re-render guard: true when el already shows `key` (nothing to do).
   function same(el, key) {
@@ -1089,7 +1093,7 @@
     S.detailsNarrow = false;
     DeskApi.setChat(contact);
     const a = S.active = { contact, data: null, customer: null, draft: (store('desk_drafts') || {})[contact] || '',
-      nodes: new Map(), media: new Map(), sig: '', srvSig: null };
+      nodes: new Map(), media: new Map(), sig: '', srvSig: null, hist: newHist(), floor: null };
     history.replaceState(null, '', `#c=${contact}`);
     markActiveRow(contact);
     renderChatSkeleton(S.chats.find((x) => x.contact === contact));
@@ -1097,7 +1101,11 @@
     hydrate(contact);
     // A chat seen (or prefetched) in the last minute shows at once; the poll below refreshes it.
     const hit = chatCache.get(contact);
-    if (hit && Date.now() - hit.at < 60000) { a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.loaded = hit.d.messages.length; renderChat(true); }
+    if (hit && Date.now() - hit.at < 60000) {
+      a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.loaded = hit.d.messages.length;
+      if (hit.hist) { a.hist.hits = hit.hist.hits; a.hist.extended = hit.hist.extended; }
+      renderChat(true);
+    }
     await pollChat(true);
     if (S.active !== a) return;
     if (a.data && a.data.conv.unread) markRead(contact);
@@ -1110,9 +1118,9 @@
   }
   // Recently loaded chats (last payload per contact), for instant J/K/V.
   const chatCache = new Map();
-  function cachePut(contact, d, sigv, srvSig = null) {
+  function cachePut(contact, d, sigv, srvSig = null, hist = null) {
     chatCache.delete(contact);
-    chatCache.set(contact, { d, sig: sigv, srvSig, at: Date.now() });
+    chatCache.set(contact, { d, sig: sigv, srvSig, at: Date.now(), hist: hist && { hits: hist.hits, extended: hist.extended } });
     if (chatCache.size > 12) chatCache.delete(chatCache.keys().next().value);
   }
   const prefetching = new Set();
@@ -1172,7 +1180,9 @@
     if (!a || a.busy) return; // busy is per chat: a slow poll of the previous chat never blocks the next one
     a.busy = true;
     try {
-      const limit = Math.max(80, a.loaded || 0);
+      // The poll refreshes only the newest messages; older ones loaded by scrolling up stay (see mergeWindow).
+      // (Asking for everything loaded used to cut the chat back to the server's 300 maximum every 4 s.)
+      const limit = a.hist.extended ? POLL_WINDOW : Math.min(300, Math.max(80, a.loaded || 0));
       // the server's signature of what we show: it answers {unchanged} when nothing changed
       const sent = a.data && a.srvSig && a.srvSig.limit === limit ? a.srvSig.sig : null;
       const d = await api.call('chat', { contact: a.contact, limit, ...(sent ? { sig: sent } : {}) });
@@ -1187,10 +1197,12 @@
       const s = sig(d);
       const prev = a.data;
       const changed = !prev || s !== a.sig;
-      a.data = d;
+      // the window is full: there may be more before it, even when the server's "more" missed a same-second tie
+      d.more = !!d.more || d.messages.length >= limit;
+      a.data = mergeWindow(a, prev, d);
       a.sig = s;
-      a.loaded = d.messages.length;
-      cachePut(a.contact, d, s, a.srvSig);
+      a.loaded = a.data.messages.length;
+      cachePut(a.contact, a.data, s, a.srvSig, a.hist);
       const row0 = S.chats.find((x) => x.contact === a.contact);
       if (row0) { row0.sys = d.thread; row0.labels = d.conv.labels; }
       if (!prev) renderChat(true);
@@ -1211,11 +1223,24 @@
       h('header', { class: 'chat-head', id: 'chatHead' }),
       h('div', { class: 'sysbar', id: 'sysbar', 'aria-label': 'System label' }),
       h('div', { class: 'labelbar', id: 'labelbar', role: 'toolbar', 'aria-label': 'Your labels' }),
+      h('div', { class: 'hist-float', id: 'histFloat', role: 'status', 'aria-live': 'polite' }),
       h('div', { class: 'msgs', id: 'msgs' }),
       h('div', { class: 'composer-wrap', id: 'composerWrap' }));
     const box = $('#msgs');
     box._stick = true;
-    box.addEventListener('scroll', () => { box._stick = nearBottom(box); }, { passive: true });
+    box.addEventListener('scroll', () => { box._stick = nearBottom(box); histScroll(box); }, { passive: true });
+    // already at the top (or a chat too short to scroll): a wheel / swipe upwards counts as reaching the top
+    // one swipe of a trackpad sends many wheel events: only the first of a gesture counts
+    box.addEventListener('wheel', (e) => {
+      const t = Date.now(), fresh = t - (box._wheelAt || 0) > 450;
+      box._wheelAt = t;
+      if (fresh && e.deltaY < 0 && box.scrollTop <= 2) histTop(box);
+    }, { passive: true });
+    let touchY = null;
+    box.addEventListener('touchstart', (e) => { touchY = e.touches[0] ? e.touches[0].clientY : null; }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      if (touchY != null && e.touches[0] && e.touches[0].clientY - touchY > 40 && box.scrollTop <= 2) { touchY = null; histTop(box); }
+    }, { passive: true });
     $('#details')._k = null;
     if (c) { S.active.data = null; renderHead(c); renderLabelbar(c); }
     renderComposer();
@@ -1882,7 +1907,11 @@
     if (!box || !S.active || !S.active.data) return;
     const d = S.active.data;
     const stick = scroll || nearBottom(box);
-    const prevH = box.scrollHeight, prevTop = box.scrollTop;
+    // the line at the top of the view stays exactly where it is, whatever is added or removed above it
+    const anchor = stick ? null : viewAnchor(box);
+    // Long histories: only the newest part is drawn; scrolling up draws more from memory (histScroll).
+    if (!S.active.floor && !S.active.painted && d.messages.length > RENDER_MAX) S.active.floor = msgKey(d.messages[d.messages.length - RENDER_START]);
+    const fl = S.active.floor, flT = fl ? fl.t : -Infinity;
     // reactions go onto the message they react to (when it is loaded)
     const byMid = new Map(d.messages.filter((m) => m.message_id).map((m) => [m.message_id, m]));
     const reactions = new Map();
@@ -1896,8 +1925,11 @@
       }
     }
     const items = [];
-    for (const m of d.messages) if (!attached.has(m.id)) items.push({ ts: Date.parse(m.ts), kind: 'm', m });
-    for (const e of d.events) items.push({ ts: Date.parse(e.at), kind: 'e', e });
+    for (let i = fl ? floorIndex(d.messages, fl) : 0; i < d.messages.length; i++) {
+      const m = d.messages[i];
+      if (!attached.has(m.id)) items.push({ ts: tsOf(m), kind: 'm', m });
+    }
+    for (const e of d.events) { const t = Date.parse(e.at); if (t >= flT) items.push({ ts: t, kind: 'e', e }); }
     const sendById = new Map(d.sends.map((s) => [s.request_id, s]));
     const mine = [], replaced = new Set();
     for (const p of unsent(S.active.contact)) {
@@ -1907,7 +1939,7 @@
       if (s) replaced.add(s.request_id);  // ours has the retry button
       mine.push(p);
     }
-    for (const s of d.sends) if (!replaced.has(s.request_id)) items.push({ ts: Date.parse(s.at), kind: 's', s });
+    for (const s of d.sends) if (!replaced.has(s.request_id) && Date.parse(s.at) >= flT) items.push({ ts: Date.parse(s.at), kind: 's', s });
     for (const p of mine) if (p.status !== 'failed') items.push({ ts: p.at, kind: 'p', p });
     items.sort((x, y) => x.ts - y.ts);
     // unsent ones stay at the bottom, under newer messages, where they cannot be missed
@@ -1938,7 +1970,9 @@
       }
       want.push(el);
     };
-    if (d.more) put('older', '', () => h('button', { class: 'btn load-older', onclick: loadOlder }, 'Load earlier messages'));
+    const top = topInfo(S.active);
+    if (top) put('top', JSON.stringify(top), () => topRow(top));
+    const newest = a.newest || 0;  // only messages newer than what was on screen slide in
     let lastDay = '', lastDir = '', lastTs = 0, lastThread = null;
     for (const it of items) {
       const dt = new Date(it.ts);
@@ -1963,8 +1997,8 @@
       if (it.kind === 'm') {
         const m = it.m, rx = reactions.get(m.id);
         const src = api.mediaSource(m);
-        put(`m:${m.id}`, JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, src ? (src.ours ? 'o' : 'r') : '', m.quoted, m.ad, m.ref, first, rx, serverNew && isVoiceIn(m), m.ai]),
-          () => bubble(m, first, rx), m.dir !== 'Outgoing');
+        put(`m:${m.id}`, `${msgSig(m)}|${src ? (src.ours ? 'o' : 'r') : ''}|${first ? 1 : 0}|${rx ? JSON.stringify(rx) : ''}|${serverNew && isVoiceIn(m) ? 1 : 0}`,
+          () => bubble(m, first, rx), m.dir !== 'Outgoing' && it.ts > newest);
         if (m.transcript != null) trSync(m);
         if (src) noteSrc(`m:${m.id}`, src.url);
       } else if (it.kind === 's') {
@@ -1988,6 +2022,7 @@
     for (const k of a.media.keys()) if (!used.has(k)) a.media.delete(k);
     const placed = inOrder(box, want);
     a.painted = true;
+    if (d.messages.length) a.newest = Math.max(newest, tsOf(d.messages[d.messages.length - 1]));
     trPump();
     if (!dirty && placed) {
       if (scroll) box.scrollTop = box.scrollHeight;
@@ -1995,7 +2030,7 @@
     }
     if (!placed) reconcile(box, want);
     if (stick) box.scrollTop = box.scrollHeight;
-    else if (a.keepScroll) { box.scrollTop = box.scrollHeight - prevH + prevTop; a.keepScroll = false; }
+    else keepAnchor(box, anchor);
   }
   // The follow-up engine noticed something staff must act on (it never answers these itself).
   function alertLine(x) {
@@ -2107,28 +2142,277 @@
       if (onGiveUp) onGiveUp();
     });
   }
-  async function loadOlder() {
-    const a = S.active;
-    if (!a || !a.data) return;
+  // ------------------------------------------------------------------ chat history (older messages)
+  //
+  // Reaching the very top of a chat once loads a page of earlier messages; reaching it again loads the
+  // whole history (page after page, in the background). Everything loaded stays in memory and is drawn
+  // as you scroll up (a long history is never drawn at once), keeping the message you are reading in place.
+  // The 4-second poll only refreshes the newest messages and merges them in (mergeWindow), so nothing
+  // loaded is ever thrown away. Pages ask for messages up to 1 ms after the oldest one we have and drop
+  // repeats by id, so messages sharing a second at a page edge are never skipped.
+  const PAGE_FEW = 120, PAGE_ALL = 300;     // the server sends at most 300 per call
+  const POLL_WINDOW = 120;                  // newest messages refreshed by the poll once older ones are loaded
+  const RENDER_MAX = 900, RENDER_START = 400, REVEAL = 300;
+  const newHist = () => ({ hits: 0, busy: null, err: null, armed: true, extended: false, pre: null, stop: false, quietUntil: 0, flash: null });
+  const tsCache = new WeakMap();
+  function tsOf(m) { let t = tsCache.get(m); if (t === undefined) { t = Date.parse(m.ts); tsCache.set(m, t); } return t; }
+  const msgKey = (m) => ({ t: tsOf(m), id: m.id });
+  const cmpMsg = (x, y) => (tsOf(x) - tsOf(y)) || (x.id - y.id);
+  // index of the first message at or after the floor (messages are oldest first)
+  function floorIndex(list, fl) {
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1, m = list[mid], t = tsOf(m); if (t < fl.t || (t === fl.t && m.id < fl.id)) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  const sigCache = new WeakMap();
+  function msgSig(m) {
+    let v = sigCache.get(m);
+    if (v === undefined) { v = JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, m.quoted, m.ad, m.ref, m.ai]); sigCache.set(m, v); }
+    return v;
+  }
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // A poll answer (the newest `limit` messages) merged into what is already loaded.
+  function mergeWindow(a, prev, d) {
+    if (!prev || !prev.messages.length || !d.messages.length || prev.conv.contact !== d.conv.contact) return d;
+    const winOld = tsOf(d.messages[0]);
+    const inWin = new Set(d.messages.map((m) => m.id));
+    // The window must touch what we had; after a long time away it may not, and then the old part
+    // would leave a hole: start again from the window (scrolling up loads the rest again).
+    let touches = false;
+    for (let i = prev.messages.length - 1; i >= 0; i--) {
+      const m = prev.messages[i];
+      if (inWin.has(m.id)) { touches = true; break; }
+      if (tsOf(m) < winOld) break;
+    }
+    if (!touches) { a.hist = newHist(); a.floor = null; return d; }
+    const keep = [];
+    for (const m of prev.messages) { if (tsOf(m) > winOld) break; if (!inWin.has(m.id)) keep.push(m); }
+    const out = Object.assign({}, d, { messages: keep.concat(d.messages), more: prev.more });
+    out.events = mergeEvents(prev.events.filter((e) => Date.parse(e.at) < winOld), d.events);
+    const sends = new Set(d.sends.map((x) => x.request_id));
+    out.sends = prev.sends.filter((x) => Date.parse(x.at) < winOld && !sends.has(x.request_id)).concat(d.sends);
+    return out;
+  }
+  // Older messages (a `chat` answer with `before`) put in front of what is loaded. Returns how many were new.
+  function mergeOlder(a, d) {
+    const cur = a.data;
+    const have = new Set(cur.messages.map((m) => m.id));
+    const add = d.messages.filter((m) => !have.has(m.id));
+    if (add.length) {
+      const all = add.concat(cur.messages);
+      // same-second ties at the page edge can interleave: sort only then
+      if (cur.messages.length && tsOf(add[add.length - 1]) >= tsOf(cur.messages[0])) all.sort(cmpMsg);
+      cur.messages = all;
+    }
+    cur.events = mergeEvents(d.events || [], cur.events);
+    const sends = new Set(cur.sends.map((x) => x.request_id));
+    cur.sends = (d.sends || []).filter((x) => !sends.has(x.request_id)).concat(cur.sends);
+    a.loaded = cur.messages.length;
+    a.hist.extended = true;
+    return add.length;
+  }
+  // One page before the oldest loaded message, retried twice on a network error.
+  async function fetchOlder(a, limit, strict) {
+    const first = a.data && a.data.messages[0];
+    if (!first) return { messages: [], events: [], sends: [] };
+    const before = new Date(tsOf(first) + (strict ? 0 : 1)).toISOString();
+    for (let attempt = 0; ; attempt++) {
+      try { return await api.call('chat', { contact: a.contact, limit, before }); }
+      catch (e) {
+        if (attempt >= 2 || S.active !== a || (e.status >= 400 && e.status < 500)) throw e;
+        await wait(700 * 2 ** attempt);
+      }
+    }
+  }
+  // Apply one older page; returns false when the beginning of the chat was reached.
+  function takeOlder(a, d, limit) {
+    const added = mergeOlder(a, d);
+    const full = d.messages.length >= limit;
+    if (!full || (!added && a.hist.strict)) { a.data.more = false; a.hist.flash = 'start'; return false; }
+    a.hist.strict = !added;   // a whole page of repeats (one very busy second): step past it once
+    a.data.more = true;
+    return true;
+  }
+  const hiddenCount = (a) => (a.floor && a.data ? floorIndex(a.data.messages, a.floor) : 0);
+  // first reach of the top: a page of earlier messages
+  async function loadFew(a) {
+    if (a.hist.busy || !a.data || !a.data.more) return;
+    a.hist.busy = 'few'; a.hist.err = null; paintHist(a);
     try {
-      const d = await api.call('chat', { contact: a.contact, limit: 120, before: a.data.messages[0].ts });
+      const d = (a.hist.pre && await a.hist.pre.catch(() => null)) || await fetchOlder(a, PAGE_FEW);
+      a.hist.pre = null;
       if (S.active !== a) return;
-      a.data.messages = [...d.messages, ...a.data.messages];
-      a.data.events = mergeEvents(d.events, a.data.events);
-      a.data.more = d.more;
-      a.loaded = a.data.messages.length;
-      a.srvSig = null;
-      a.keepScroll = true;
-      renderMessages(false);
-    } catch (e) { toast(e.message, 'error'); }
+      takeOlder(a, d, PAGE_FEW);
+      a.hist.hits = 1;
+      if (a.floor) a.floor = msgKey(a.data.messages[0]);   // drawn at once: this is what was asked for
+    } catch (e) {
+      if (S.active === a) a.hist.err = 'few';
+    } finally {
+      if (S.active === a) { a.hist.busy = null; a.hist.quietUntil = Date.now() + 600; renderMessages(false); paintHist(a); }
+    }
+  }
+  // second reach of the top: everything, page after page; what arrives is drawn as you scroll up
+  async function loadAll(a) {
+    if (a.hist.busy || !a.data || !a.data.more) return;
+    if (a.data.messages.length) a.floor = a.floor || msgKey(a.data.messages[0]);
+    a.hist.busy = 'all'; a.hist.err = null; a.hist.stop = false; a.hist.hits = 2; a.hist.startN = a.data.messages.length;
+    paintHist(a); renderMessages(false);
+    try {
+      for (;;) {
+        if (S.active !== a || a.hist.stop) break;
+        const d = await fetchOlder(a, PAGE_ALL, a.hist.strict);
+        if (S.active !== a) return;
+        const more = takeOlder(a, d, PAGE_ALL);
+        paintHist(a);
+        if (a.hist.waiting) { a.hist.waiting = false; reveal(a); }
+        if (!more) break;
+        await wait(document.hidden ? 1500 : 40);   // let the page breathe between pages
+      }
+    } catch (e) {
+      if (S.active === a) a.hist.err = 'all';
+    } finally {
+      if (S.active === a) {
+        a.hist.busy = null; a.hist.waiting = false;
+        if (!a.hist.err && !a.hist.stop) a.hist.flash = 'done';
+        renderMessages(false); paintHist(a);
+        cachePut(a.contact, a.data, a.sig, a.srvSig, a.hist);
+      }
+    }
+  }
+  // Draw REVEAL more of the messages already in memory, above what is shown.
+  function reveal(a) {
+    if (!a.floor || !a.data) return false;
+    const i = floorIndex(a.data.messages, a.floor);
+    if (i <= 0) return false;
+    a.floor = msgKey(a.data.messages[Math.max(0, i - REVEAL)]);
+    renderMessages(false);
+    return true;
+  }
+  // The user reached the very top (scroll, wheel, swipe, or a click on the top line).
+  function histTop(box) {
+    const a = S.active;
+    if (!a || !a.data || Date.now() < a.hist.quietUntil) return;
+    if (reveal(a)) return;
+    if (a.hist.busy === 'all') { a.hist.waiting = true; return; }
+    if (a.hist.busy || !a.data.more) return;
+    a.hist.quietUntil = Date.now() + 600;
+    if (a.hist.hits === 0) loadFew(a); else loadAll(a);
+  }
+  let histRaf = 0;
+  function histScroll(box) {
+    if (histRaf) return;
+    histRaf = requestAnimationFrame(() => {
+      histRaf = 0;
+      const a = S.active;
+      if (!a || !a.data) return;
+      // memory first: draw more well before the top comes into view, so scrolling never stops
+      if (box.scrollTop < box.clientHeight * 1.5 && hiddenCount(a) > 0) { reveal(a); return; }
+      // a page of earlier messages is fetched while you scroll towards the top, so the first reach is instant
+      const up = box.scrollTop < (box._lastTop ?? Infinity);
+      box._lastTop = box.scrollTop;
+      if (up && a.hist.hits === 0 && !a.hist.pre && !a.hist.busy && a.data.more && box.scrollTop < box.clientHeight * 2) {
+        a.hist.pre = fetchOlder(a, PAGE_FEW);
+        a.hist.pre.catch(() => { a.hist.pre = null; });
+      }
+      if (box.scrollTop <= 4) { if (a.hist.armed) { a.hist.armed = false; histTop(box); } }
+      else if (box.scrollTop > 48) a.hist.armed = true;
+    });
+  }
+  // What the first line of the chat says (drawn by renderMessages under the key 'top').
+  function topInfo(a) {
+    const d = a.data;
+    if (!d || !d.messages.length) return null;
+    const hidden = hiddenCount(a);
+    if (hidden) return { k: 'hidden', n: hidden };
+    if (a.hist.busy) return { k: 'loading', all: a.hist.busy === 'all' };
+    if (a.hist.err) return { k: 'error', all: a.hist.err === 'all' };
+    if (d.more) return { k: 'more', hits: a.hist.hits };
+    return { k: 'start', at: d.messages[0].ts, n: a.hist.extended ? d.messages.length : 0 };
+  }
+  function topRow(t) {
+    const b = (txt, fn, cls = '') => h('button', { class: `hist-btn ${cls}`, type: 'button', onclick: fn }, txt);
+    const A = () => S.active;
+    if (t.k === 'hidden') {
+      return h('div', { class: 'hist-top' }, b(`${t.n.toLocaleString('en-US')} earlier message${t.n === 1 ? '' : 's'}`, () => { const a = A(); if (a) reveal(a); }));
+    }
+    if (t.k === 'loading') {
+      return h('div', { class: 'hist-top loading' }, h('span', { class: 'hist-spin', 'aria-hidden': 'true' }), t.all ? 'Loading the whole history…' : 'Loading earlier messages…');
+    }
+    if (t.k === 'error') {
+      return h('div', { class: 'hist-top err' }, icon('warn', 'xs'), 'Earlier messages did not load.',
+        b('Try again', () => { const a = A(); if (a) { a.hist.err = null; a.hist.armed = true; (t.all ? loadAll : loadFew)(a); } }, 'strong'));
+    }
+    if (t.k === 'more') {
+      return h('div', { class: 'hist-top hint' },
+        h('span', { class: 'hist-arrow', 'aria-hidden': 'true' }, '↑'),
+        t.hits ? 'Scroll to the top again to load the whole history' : 'Scroll to the top for earlier messages',
+        t.hits ? null : b('Earlier', () => { const a = A(); if (a) loadFew(a); }),
+        b('Whole history', () => { const a = A(); if (a) loadAll(a); }));
+    }
+    const first = new Date(t.at);
+    return h('div', { class: 'hist-top start' }, h('span', { class: 'hist-dot', 'aria-hidden': 'true' }),
+      `Start of the conversation · ${fmtDayY.format(first)}${t.n ? ` · ${t.n.toLocaleString('en-US')} messages` : ''}`);
+  }
+  // The floating line over the chat while the whole history loads, and a short "done" after.
+  let flashTimer = 0;
+  function paintHist(a) {
+    const el = $('#histFloat');
+    if (!el || S.active !== a) return;
+    const d = a.data;
+    let body = null, cls = '';
+    if (a.hist.busy === 'all') {
+      const n = d.messages.length - (a.hist.startN || 0);
+      body = [h('span', { class: 'hist-spin', 'aria-hidden': 'true' }),
+        h('span', null, `Loading the whole history · ${n.toLocaleString('en-US')} earlier message${n === 1 ? '' : 's'}`,
+          d.messages.length ? h('span', { class: 'hist-sub' }, ` · back to ${fmtMonthY.format(new Date(d.messages[0].ts))}`) : null),
+        h('button', { class: 'hist-btn', type: 'button', onclick: () => { a.hist.stop = true; } }, 'Stop')];
+    } else if (a.hist.flash === 'done' || (a.hist.flash === 'start' && a.hist.hits >= 2)) {
+      cls = 'ok';
+      body = [icon('check', 'xs'), h('span', null, `Whole history loaded · ${d.messages.length.toLocaleString('en-US')} messages since ${fmtDayY.format(new Date(d.messages[0].ts))}`)];
+      a.hist.flash = null;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { if (S.active === a && !a.hist.busy) { el.classList.remove('on'); } }, 3200);
+    } else if (a.hist.err === 'all') {
+      cls = 'err';
+      body = [icon('warn', 'xs'), h('span', null, 'The whole history did not finish loading.'),
+        h('button', { class: 'hist-btn strong', type: 'button', onclick: () => { a.hist.err = null; loadAll(a); } }, 'Try again')];
+    }
+    if (!body) { if (!el.classList.contains('ok')) el.classList.remove('on'); return; }
+    el.className = `hist-float on ${cls}`;
+    el.replaceChildren(h('div', { class: 'hist-pill' }, ...body));
+  }
+  // Scroll anchoring done by hand (the browser's own is off for .msgs): the first line in view keeps its place.
+  function viewAnchor(box) {
+    const kids = box.children, n = kids.length;
+    if (!n) return null;
+    const top = box.getBoundingClientRect().top;
+    let lo = 0, hi = n - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (kids[mid].getBoundingClientRect().bottom <= top) lo = mid + 1; else hi = mid; }
+    // a message bubble: day lines move to the start of their day when older messages of that day arrive,
+    // and the status line at the top is rebuilt when its text changes
+    let i = lo;
+    while (i < n && !(kids[i].classList.contains('msg') && kids[i].dataset.id)) i++;
+    const el = kids[i < n ? i : lo];
+    return { el, y: el.getBoundingClientRect().top };
+  }
+  function keepAnchor(box, an) {
+    if (!an || !an.el.isConnected) return;
+    const dy = an.el.getBoundingClientRect().top - an.y;
+    if (dy) box.scrollTop += dy;
   }
   function mergeEvents(a, b) {
     const seen = new Set();
     return [...a, ...b].filter((e) => { const k = e.at + e.kind + e.label; if (seen.has(k)) return false; seen.add(k); return true; });
   }
   function jumpTo(id) {
-    const el = document.querySelector(`.msg[data-id="${id}"]`);
-    if (!el) { toast('That message is further up: load earlier messages'); return; }
+    let el = document.querySelector(`.msg[data-id="${id}"]`);
+    const a = S.active;
+    if (!el && a && a.data && a.floor) {
+      const m = a.data.messages.find((x) => x.id === id);
+      if (m) { const i = a.data.messages.indexOf(m); a.floor = msgKey(a.data.messages[Math.max(0, i - 20)]); renderMessages(false); el = document.querySelector(`.msg[data-id="${id}"]`); }
+    }
+    if (!el) { toast(a && a.data && a.data.more ? 'That message is further up: scroll to the top to load earlier messages' : 'That message is not in this chat'); return; }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.add('flash');
     setTimeout(() => el.classList.remove('flash'), 1400);
