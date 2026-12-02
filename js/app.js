@@ -2281,7 +2281,7 @@
       : null;
     const rx = reacts && reacts.length ? h('div', { class: 'reacts', title: reacts.map((r) => `${r.out ? 'You' : 'Customer'} ${r.emoji}`).join(', ') }, reacts.map((r) => r.emoji).join('')) : null;
     return h('div', { class: `${cls}${rx ? ' has-react' : ''}`, dataset: { id: m.id } }, ad, quote, mediaEl, mediaEl ? trNode(m) : null,
-      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), meta(m), out ? aiLate(m.ai) : null, rx);
+      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), window.DeskWhish ? window.DeskWhish.badge(m) : null, meta(m), out ? aiLate(m.ai) : null, rx);
   }
   // Lead catcher: why an automatic reply went out (ai = 'late' | 'night', from desk.chat). Only staff see these notes.
   const AI_TIP = 'Staff see this note. The customer does not.';

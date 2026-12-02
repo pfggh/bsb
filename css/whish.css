@@ -1,0 +1,48 @@
+/* Whish W2W check badges (js/whish.js). Uses the desk's own colour tokens, so light/dark both work. */
+.w2w {
+  display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 2px; padding: 5px 11px 5px 6px;
+  border-radius: 999px; font: 600 12.5px/1.2 var(--font); letter-spacing: .01em;
+  border: 1px solid transparent; max-width: 100%;
+}
+.w2w[hidden] { display: none; }
+.w2w-ico, .w2w-coin {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 12px; font-weight: 800; line-height: 1;
+}
+/* Checking… : Teshrij blue, a little coin that hops while the dots wave */
+.w2w-checking { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.w2w-coin {
+  color: var(--on-accent); background: var(--accent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--accent) 55%, #000), inset 0 0 0 2px color-mix(in srgb, #fff 35%, transparent);
+}
+.w2w-dots { display: inline-flex; gap: 3px; margin-left: -3px; }
+.w2w-dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .35; }
+/* Confirmed */
+.w2w-confirmed { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.w2w-confirmed .w2w-ico { color: #fff; background: var(--ok); }
+/* Not found: impossible to miss, same strong red in light and dark */
+.w2w-not_found {
+  display: flex; color: #fff; background: #d42a20; border-color: #d42a20;
+  box-shadow: 0 0 0 3px rgba(212, 42, 32, .22); padding-right: 14px;
+}
+.w2w-not_found .w2w-ico { color: #d42a20; background: #fff; }
+/* Phone offline: amber, clearly not the red warning */
+.w2w-offline { --amber: #9a6100; color: var(--amber); background: rgba(240, 170, 30, .16); border-color: rgba(240, 170, 30, .45); }
+.w2w-offline .w2w-ico { color: #fff; background: #d18a00; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w2w-offline { --amber: #f2c14e; } }
+:root[data-theme="dark"] .w2w-offline { --amber: #f2c14e; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .w2w { animation: w2wIn var(--m-dur, .28s) var(--m-spring, cubic-bezier(.34, 1.56, .64, 1)) both; }
+  .w2w-coin { animation: w2wHop 1.1s ease-in-out infinite; }
+  .w2w-dots i { animation: w2wDot 1.1s ease-in-out infinite; }
+  .w2w-dots i:nth-child(2) { animation-delay: .15s; }
+  .w2w-dots i:nth-child(3) { animation-delay: .3s; }
+  .w2w-confirmed .w2w-ico { animation: w2wPop .45s var(--m-spring, cubic-bezier(.34, 1.56, .64, 1)) both; }
+  .w2w-not_found { animation: w2wIn .28s ease-out both, w2wShake .5s .1s ease-in-out both; }
+}
+@keyframes w2wIn { from { opacity: 0; transform: translateY(4px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes w2wHop { 0%, 100% { transform: translateY(0) rotate(0); } 35% { transform: translateY(-3px) rotate(-12deg); } 55% { transform: translateY(-3px) rotate(10deg); } 75% { transform: translateY(0) rotate(0); } }
+@keyframes w2wDot { 0%, 100% { opacity: .3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+@keyframes w2wPop { from { transform: scale(.3); } to { transform: scale(1); } }
+@keyframes w2wShake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-4px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
