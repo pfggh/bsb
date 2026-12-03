@@ -314,6 +314,24 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .hist-float.ok .hist-pill svg { color: #12b76a; }
 .hist-float.err .hist-pill { color: var(--danger); }
 .hist-sub { color: var(--muted); font-weight: 500; }
+/* "↓" back to the newest messages, over the bottom right of the chat; the dot counts new customer messages */
+.jump-float { position: relative; height: 0; z-index: 6; }
+.jump-btn {
+  position: absolute; right: 22px; bottom: 14px; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text-2); box-shadow: var(--shadow-lg); cursor: pointer;
+  opacity: 0; transform: translateY(8px) scale(.9); pointer-events: none; transition: opacity .18s ease, transform .18s ease, background .15s;
+}
+.jump-float.on .jump-btn { opacity: 1; transform: none; pointer-events: auto; }
+.jump-btn:hover { background: var(--hover); color: var(--text); }
+.jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.jump-n {
+  position: absolute; top: -7px; right: -5px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; box-shadow: var(--shadow-sm);
+}
+@media (prefers-reduced-motion: reduce) { .jump-btn { transition: none; } }
+#msgs.jumped { animation: msgsJump .28s ease-out; }
+@keyframes msgsJump { from { opacity: .35; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { #msgs.jumped { animation: none; } }
 @keyframes histNudge { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .hist-top.hint .hist-arrow { animation: none; } .hist-pill { transition: none; } }
 .day {
