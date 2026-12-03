@@ -42,6 +42,10 @@
     search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
     sort: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    right: '<path d="m9 18 6-6-6-6"/>',
+    zoomin: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/>',
+    zoomout: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/>',
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     unread: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>',
     all: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -2749,7 +2753,7 @@
     const md = s.media;
     const mediaEl = md && md.url ? keepMedia(`s:${s.request_id}`, md.type, md.url, (ent) => {
       if (md.type === 'image') {
-        ent.el = ent.media = h('img', { src: md.url, class: 'media-img', alt: 'photo', referrerpolicy: 'no-referrer', onclick: () => lightbox(ent.media.getAttribute('src')) });
+        ent.el = ent.media = h('img', { src: md.url, class: 'media-img', alt: 'photo', referrerpolicy: 'no-referrer', onclick: () => lightbox(ent.media.getAttribute('src'), ent.media) });
         retryMedia(ent, null);
       } else if (md.type === 'voice') {
         const pl = voicePlayer(md.url, () => ent.latest);
@@ -2800,7 +2804,7 @@
     return keepMedia(`m:${m.id}`, kind, src.url, (ent) => {
       const badge = src.ours ? null : h('span', { class: 'media-src', title: 'Shown from the BSB / Instagram link until our copy is ready' }, 'BSB link');
       if (isImg) {
-        const img = h('img', { src: src.url, loading: 'lazy', decoding: 'async', alt: 'photo', class: `media-img${/sticker/.test(media) ? ' sticker' : ''}`, referrerpolicy: 'no-referrer', onclick: () => lightbox(img.getAttribute('src')) });
+        const img = h('img', { src: src.url, loading: 'lazy', decoding: 'async', alt: 'photo', class: `media-img${/sticker/.test(media) ? ' sticker' : ''}`, referrerpolicy: 'no-referrer', onclick: () => lightbox(img.getAttribute('src'), img) });
         ent.media = img;
         retryMedia(ent, () => {
           api.report('media', 'photo did not load', { ours: !!src.ours, tries: ent.retries || 0 });
@@ -2830,10 +2834,130 @@
       }
     });
   }
-  function lightbox(src) {
-    const el = h('div', { class: 'lightbox', onclick: () => el.remove() }, h('img', { src, alt: '' }));
+  // ---- photo viewer
+  // Opens fitted to the screen (tall screenshots included). Click or Z zooms to full size around the point
+  // clicked; drag, scroll or the arrow keys look around. ← → go through the photos of this chat, Esc closes.
+  // While it is open, no desk shortcut reaches the chat behind it (V must never solve a chat from here).
+  let viewer = null;
+  function lightbox(src, from) {
+    closeViewer();
+    const list = [...document.querySelectorAll('#msgs img.media-img:not(.sticker)')];
+    let i = from ? list.indexOf(from) : -1;
+    if (i < 0) i = list.findIndex((x) => x.getAttribute('src') === src);
+    const img = h('img', { class: 'lb-img', alt: 'Photo', referrerpolicy: 'no-referrer', draggable: 'false' });
+    const stage = h('div', { class: 'lb-stage' }, img);
+    const count = h('span', { class: 'lb-count' }), cap = h('span', { class: 'lb-cap' });
+    const status = h('div', { class: 'lb-status', role: 'status', 'aria-live': 'polite' });
+    const btn = (ic, label, fn, cls = '') => h('button', { class: `lb-btn ${cls}`, type: 'button', title: label, 'aria-label': label,
+      onclick: (e) => { e.stopPropagation(); fn(); } }, icon(ic));
+    const prev = btn('left', 'Previous photo (←)', () => go(-1), 'lb-side lb-prev');
+    const next = btn('right', 'Next photo (→)', () => go(1), 'lb-side lb-next');
+    const zoomB = btn('zoomin', 'Zoom (Z)', () => zoom());
+    const open = h('a', { class: 'lb-btn', target: '_blank', rel: 'noopener noreferrer', title: 'Open the original in a new tab', 'aria-label': 'Open the original in a new tab',
+      onclick: (e) => e.stopPropagation() }, icon('ext'));
+    const close = btn('x', 'Close (Esc)', () => closeViewer());
+    const el = h('div', { class: 'lightbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Photo', tabindex: '-1' },
+      h('div', { class: 'lb-top' }, h('div', { class: 'lb-info' }, count, cap), h('div', { class: 'lb-tools' }, zoomB, open, close)),
+      stage, prev, next, status);
+    const v = viewer = { el, back: document.activeElement, zoomed: false };
+
+    function show(k) {
+      const cur = list[k];
+      const url = cur ? cur.getAttribute('src') : src;
+      i = k;
+      unzoom();
+      el.classList.add('loading'); el.classList.remove('failed');
+      status.replaceChildren(h('span', { class: 'hist-spin', 'aria-hidden': 'true' }));
+      img.onload = () => { if (img.getAttribute('src') === url) { el.classList.remove('loading'); status.replaceChildren(); } };
+      img.onerror = () => {
+        el.classList.remove('loading'); el.classList.add('failed');
+        status.replaceChildren(h('div', { class: 'lb-fail' }, 'This photo did not load.', h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the original')));
+      };
+      img.src = url;
+      open.href = url;
+      // who sent it and when (from the message it belongs to)
+      const bub = cur && cur.closest('.msg[data-id]');
+      const m = bub && S.active && S.active.data ? S.active.data.messages.find((x) => String(x.id) === bub.dataset.id) : null;
+      cap.textContent = m ? `${m.dir === 'Outgoing' ? (m.by || 'Sent') : 'Customer'} · ${fmtFull.format(new Date(m.ts))}` : '';
+      count.textContent = list.length > 1 && k >= 0 ? `${k + 1} of ${list.length}` : '';
+      prev.hidden = !(k > 0); next.hidden = !(k >= 0 && k < list.length - 1);
+      for (const j of [k - 1, k + 1]) if (list[j]) { const pre = new Image(); pre.referrerPolicy = 'no-referrer'; pre.src = list[j].getAttribute('src'); }
+    }
+    function go(d) { const k = i + d; if (k >= 0 && k < list.length) show(k); }
+    // zoom to the photo's own size (at least twice the fitted size), keeping the clicked point under the pointer
+    function zoom(px, py) {
+      if (v.zoomed) { unzoom(); return; }
+      if (!img.naturalWidth) return;
+      const r = img.getBoundingClientRect();
+      const fx = px == null ? 0.5 : (px - r.left) / r.width, fy = py == null ? 0.5 : (py - r.top) / r.height;
+      const w = Math.max(img.naturalWidth, r.width * 2);
+      v.zoomed = true;
+      el.classList.add('zoom');
+      img.style.width = `${w}px`;
+      zoomB.replaceChildren(icon('zoomout')); zoomB.title = 'Fit to screen (Z)';
+      const sr = stage.getBoundingClientRect();
+      stage.scrollLeft = fx * img.offsetWidth - (px == null ? sr.width / 2 : px - sr.left);
+      stage.scrollTop = fy * img.offsetHeight - (py == null ? sr.height / 2 : py - sr.top);
+    }
+    function unzoom() {
+      v.zoomed = false;
+      el.classList.remove('zoom');
+      img.style.width = '';
+      zoomB.replaceChildren(icon('zoomin')); zoomB.title = 'Zoom (Z)';
+    }
+    // click: on the photo = zoom in / out; around it = close. A drag (looking around) is not a click.
+    let drag = null;
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      // where it started (with the pointer captured for dragging, the release always lands on the stage)
+      drag = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop, moved: false, id: e.pointerId, onImg: e.target === img };
+      if (v.zoomed && e.pointerType === 'mouse') { stage.setPointerCapture(e.pointerId); e.preventDefault(); }
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
+      if (v.zoomed && e.pointerType === 'mouse') { stage.scrollLeft = drag.sl - dx; stage.scrollTop = drag.st - dy; el.classList.add('dragging'); }
+    });
+    stage.addEventListener('pointerup', (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const d = drag; drag = null;
+      el.classList.remove('dragging');
+      const dx = e.clientX - d.x;
+      // phone: a sideways swipe on a fitted photo goes to the next / previous one
+      if (!v.zoomed && e.pointerType !== 'mouse' && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(e.clientY - d.y)) { go(dx < 0 ? 1 : -1); return; }
+      if (d.moved) return;
+      if (d.onImg) zoom(e.clientX, e.clientY);
+      else closeViewer();
+    });
+    v.keys = (e) => {
+      const k = e.key;
+      // nothing typed here may reach the desk behind the photo
+      e.stopPropagation();
+      if (k === 'Escape') { e.preventDefault(); closeViewer(); return; }
+      if (k === 'Tab') return;                       // keyboard users can still move between the buttons
+      if ((e.ctrlKey || e.metaKey) && /^[cC]$/.test(k)) return;
+      e.preventDefault();
+      if (v.zoomed && /^Arrow/.test(k)) { const step = 80; if (k === 'ArrowLeft') stage.scrollLeft -= step; if (k === 'ArrowRight') stage.scrollLeft += step; if (k === 'ArrowUp') stage.scrollTop -= step; if (k === 'ArrowDown') stage.scrollTop += step; return; }
+      if (k === 'ArrowLeft') go(-1);
+      else if (k === 'ArrowRight') go(1);
+      else if (k === 'z' || k === 'Z' || k === '+' || k === '=' || (k === '-' && v.zoomed)) zoom();
+      else if ((k === 'Enter' || k === ' ') && document.activeElement && el.contains(document.activeElement)) document.activeElement.click();
+    };
+    document.addEventListener('keydown', v.keys, true);
     document.body.append(el);
+    show(i);
+    el.focus({ preventScroll: true });   // keys go to the viewer; Tab reaches its buttons
   }
+  function closeViewer() {
+    const v = viewer;
+    if (!v) return;
+    viewer = null;
+    document.removeEventListener('keydown', v.keys, true);
+    v.el.remove();
+    if (v.back && v.back.isConnected && typeof v.back.focus === 'function') v.back.focus({ preventScroll: true });
+  }
+
 
   // ---- composer
 
@@ -3801,7 +3925,7 @@
     }
     if (k === 'Escape') {
       if (modalOpen) { if (modalClosable) closeModal(); return; }
-      if (document.querySelector('.lightbox')) { document.querySelector('.lightbox').remove(); return; }
+      if (viewer) { closeViewer(); return; }
       if (popOpen) { popOpen.remove(); return; }
       if (typing) { el.blur(); return; }
       if (S.active) closeChat();
