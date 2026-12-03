@@ -794,16 +794,22 @@
     // a chat being completed (undo bar showing) is already gone from the list
     const rows = (b.chats || []).filter((x) => !hiding.has(x.contact));
     if (replace) {
+      S.listRows = new Set(rows.map((x) => x.contact));   // what the server matched (the open chat is kept in the list even when it does not)
       const keep = S.active ? S.chats.find((x) => x.contact === S.active.contact) : null;
       const old = S.chats;
       S.chats = reset ? rows : mergeOrder(old, rows);
       if (reset) S.listFrozen = false;
-      // A refresh asks for at most 200 rows. Older chats the user already scrolled down to stay below them
-      // (they used to vanish on every refresh, and the list jumped and loaded them again).
+      // A refresh asks for every loaded row up to 300. When its answer is full, the rows below its oldest one
+      // (pushed down by new chats, or beyond 300) were not re-checked: they stay below instead of vanishing (the
+      // list used to jump and load them again). Unresolved never keeps one that is already done.
       if (!reset && rows.length && rows.length >= (b._limit || 60)) {
         const edge = Math.min(...rows.map((x) => Date.parse(x.last_at)));
         const have = new Set(S.chats.map((x) => x.contact));
-        for (const o of old) if (Date.parse(o.last_at) < edge && !have.has(o.contact) && !hiding.has(o.contact)) { S.chats.push(o); have.add(o.contact); }
+        for (const o of old) {
+          if (Date.parse(o.last_at) >= edge || have.has(o.contact) || hiding.has(o.contact)) continue;
+          if (S.view === 'unresolved' && !o.unread && !todo(o.sys)) continue;
+          S.chats.push(o); have.add(o.contact);
+        }
       }
       if (keep && !S.chats.some((x) => x.contact === keep.contact)) {
         const i = S.chats.findIndex((x) => x.last_at < keep.last_at);
@@ -825,7 +831,8 @@
     const seq = ++S.listSeq;
     listBusy = true;
     // oldest first needs the whole list at once (up to the server's 300), so nothing is missing on top
-    const limit = S.sortOld ? 300 : reset ? 60 : Math.min(200, Math.max(60, S.chats.length));
+    // a refresh re-checks every row already loaded (up to the server's 300), so chats that left the list go
+    const limit = S.sortOld ? 300 : reset ? 60 : Math.min(300, Math.max(60, S.chats.length));
     // (no signature either when our order was held for the user and could now go back to the server's)
     const thaw = S.listFrozen && !S.active && !listBusyUser();
     const sentSig = poll && !reset && !thaw && S.listSig && S.listSig.limit === limit ? S.listSig.sig : null;
@@ -1020,8 +1027,9 @@
     if (S.q) return null;
     if (S.line) {
       if (S.view !== 'unresolved') return null;
-      const l = ((S.counts || {}).lines || {})[S.line];
-      return l && l.uncomplete != null ? l.uncomplete : null;
+      const L = (S.counts || {}).lines;
+      if (!L) return null;
+      return (L[S.line] && L[S.line].uncomplete) || 0;   // a channel missing from the counts has nothing unresolved
     }
     return viewCount();
   }
@@ -1118,6 +1126,7 @@
     if (!/^([0-9]{6,20}|ig_[0-9]{5,30}|tt_[0-9a-f]{20})$/.test(contact)) return;
     if (S.active && S.active.contact === contact) { showChatPane(); return; }
     if (!voiceMayLeave()) return;
+    S.nav = (S.nav || 0) + 1;   // any chat switch (a late search answer must not switch chats after this)
     S.detailsNarrow = false;
     DeskApi.setChat(contact);
     const a = S.active = { contact, data: null, customer: null, draft: (store('desk_drafts') || {})[contact] || '',
@@ -1165,6 +1174,7 @@
   function showChatPane() { $('#app').classList.add('chat-open'); }
   function closeChat() {
     if (!voiceMayLeave()) return;
+    S.nav = (S.nav || 0) + 1;
     S.active = null;
     DeskApi.setChat(null);
     history.replaceState(null, '', location.pathname + location.search);
@@ -3922,13 +3932,17 @@
     $('#search').addEventListener('keydown', async (e) => {
       if (e.key !== 'Enter' || e.isComposing) return;
       e.preventDefault(); e.stopPropagation();
-      const box = e.target, q = box.value.trim();
+      const box = e.target, q = box.value.trim(), nav = S.nav || 0;
       if (q !== S.q || S.listQ !== q) {
         clearTimeout(qTimer); S.q = q;
         await refreshList(true);
+        // the answer came late: give up if the person moved on meanwhile (left the box, opened or closed a chat,
+        // typed something else), or the search failed. Switching chats under them sent their typing to the wrong chat.
+        if (document.activeElement !== box || (S.nav || 0) !== nav) return;
       }
-      if (box.value.trim() !== q || S.q !== q || S.listQ !== q) return;   // typed on meanwhile, or the search failed
-      const f = ordered()[0];
+      if (box.value.trim() !== q || S.q !== q || S.listQ !== q) return;
+      // the first row the search matched (the open chat stays in the list even when it does not match)
+      const f = ordered().find((x) => !S.listRows || S.listRows.has(x.contact));
       if (f) { box.blur(); openChat(f.contact); }
     });
     $('#search').addEventListener('input', (e) => {
