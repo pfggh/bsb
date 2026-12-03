@@ -866,7 +866,7 @@
     const text = cleanPreview(c.last_text);
     return h('span', { class: 'row-prev' },
       out ? h('span', { class: 'you' }, c.last_by && S.me && c.last_by !== S.me.name ? `${String(c.last_by).split(' ')[0]}: ` : 'You: ') : null,
-      text || h('em', null, 'message'));
+      h('span', { class: 'row-prev-t', dir: 'auto' }, text || h('em', null, 'message')));
   }
   function cleanPreview(t) {
     return String(t || '')
@@ -882,7 +882,7 @@
     const unsolved = todo(c.sys);
     const support = unsolved && c.sys.kind === 'support';
     const late = support && c.last_in_at && now() - Date.parse(c.last_in_at) > LATE_MS;
-    const why = !unsolved ? '' : !support ? 'Sales chat · not marked complete (V)' : late ? `Unsolved · customer last wrote ${dur(now() - Date.parse(c.last_in_at))} ago` : 'Unsolved support chat';
+    const why = !unsolved ? '' : !support ? `${c.sys.kind === 'sales' ? 'Sales chat' : 'Not labelled yet'} · not marked complete (V)` : late ? `Unsolved · customer last wrote ${dur(now() - Date.parse(c.last_in_at))} ago` : 'Unsolved support chat';
     if (c.unread) return h('span', { class: `badge-n${late ? ' late' : ''}`, title: why || 'Unread' }, c.unread_n > 99 ? '99+' : c.unread_n || '');
     if (unsolved) return h('span', { class: `badge-n dot${late ? ' late' : ''}`, title: why, 'aria-label': why });
     return null;
@@ -906,7 +906,7 @@
     return h('li', { class: `row${c.unread ? ' unread' : ''}${on ? ' on' : ''}${held ? ' held' : ''}`, dataset: { contact: c.contact } },
       avatar(c),
       h('div', { class: 'row-main' },
-        h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, displayName(c)),
+        h('div', { class: 'row-top' }, h('span', { class: `row-name${realName(c.name) || isSocial(c) ? '' : ' num'}`, dir: 'auto' }, displayName(c)),
           c.line ? h('span', { class: 'row-line', title: `Channel: ${lineName(c.line)}` }, lineIcon(c.line), rowLine(c.line)) : null,
           h('span', { class: 'row-time', title: fmtFull.format(new Date(c.last_at)) }, listTime(c.last_at))),
         h('div', { class: 'row-mid' }, preview(c), hereChip(c.contact),
