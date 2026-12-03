@@ -1785,7 +1785,7 @@
       ['Esc', null, 'Leave the message box, then close the chat', ''],
       ['Home', null, 'Earlier messages of the open chat (press again: the whole history)', ''],
       ['End', null, 'Back to the newest messages', ''],
-      ['1', '2', 'Views: 1 Unresolved · 2 Sales · 3 All chats', ''],
+      ['1', '3', 'Views: 1 Unresolved · 2 Sales · 3 All chats', ''],
       ['/', 'F', 'Search', 'Ctrl+K'],
       ['M', null, 'My day: your own numbers, thank-yous and stars (only you see them)', ''],
     ]],
@@ -1865,7 +1865,7 @@
         return h('button', { class: `lp-item${j === sel ? ' sel' : ''}${isOn ? ' on' : ''}`, onmousedown: (e) => { e.preventDefault(); pick(x.l); } },
           h('span', { class: 'lp-check' }, isOn ? '✓' : ''), h('span', { class: 'dot', style: `background:${x.l.color}` }),
           h('span', { class: 'lp-name' }, x.l.name), x.i < 9 ? h('kbd', null, String(x.i + 1)) : null);
-      }), items.length ? null : h('p', { class: 'hint', style: 'padding:8px' }, 'No label matches.'));
+      }), ...(items.length ? [] : [h('p', { class: 'hint', style: 'padding:8px' }, 'No label matches.')]));
     };
     const close = () => { pop.remove(); document.removeEventListener('mousedown', outside); };
     const pick = async (l) => { await toggleLabel(l.id); draw(); };
@@ -2965,7 +2965,7 @@
     // the box belongs to this chat: sendReply refuses if it is ever shown under another one
     const ta = h('textarea', { id: 'reply', rows: 1, placeholder: 'Write a reply…  (/ for quick replies)', value: S.active.draft || '', 'data-contact': S.active.contact });
     ta.addEventListener('input', () => {
-      autosize(ta); updateSend(); saveDraft(ta.value); if (ta.value === '/') { ta.value = ''; openQuick(); }
+      autosize(ta); updateSend(); saveDraft(ta.value); if (ta.value === '/') { ta.value = ''; autosize(ta); updateSend(); openQuick(); }
       // colleagues see "… is replying" (only the fact that this box is being typed in is sent)
       const was = api.isTyping();
       api.noteTyping(!!ta.value.trim());
@@ -3809,6 +3809,14 @@
     m.replaceChildren(content);
     m.hidden = false;
     m.onclick = (e) => { if (e.target === m && modalClosable) closeModal(); };
+    // Tab / Shift+Tab stay inside the dialog (focus used to walk out to the sidebar behind the blur)
+    m.onkeydown = (e) => {
+      if (e.key !== 'Tab') return;
+      const f = [...m.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.getClientRects().length);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1], at = document.activeElement;
+      if (e.shiftKey ? (at === first || !m.contains(at)) : (at === last || !m.contains(at))) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    };
     const f = content.querySelector('input:not([type=radio]),button');
     if (f) setTimeout(() => f.focus(), 30);
   }

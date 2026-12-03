@@ -553,6 +553,8 @@
     draw();
     load();
     loadLive();
+    const back = root.querySelector('button');   // like My day: focus starts on this screen, not on the hidden sidebar behind it
+    if (back) back.focus();
     liveTimer = setInterval(() => { if (root && !document.hidden && (st.tab === 'live' || st.tab === 'quality')) loadLive(); }, 10000);
   }
   function close() {
