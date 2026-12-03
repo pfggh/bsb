@@ -80,7 +80,7 @@
     const i = list.findIndex((c) => keyOf(c) === st.sel);
     select(list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + dir))]);
   }
-  function setList(name) { st.list = name; st.sel = null; draw(); }
+  function setList(name) { st.list = name; st.person = ''; st.sel = null; draw(); }
   function setKind(kind) { st.kind = kind; st.person = ''; st.sel = null; draw(); }
   function flush() {
     const p = st.pending;
@@ -209,19 +209,22 @@
   }
   function view() {
     if (!st.data) return h('div', { class: 'tm-empty' }, st.error ? [h('b', null, 'Could not load Radar.'), h('div', null, st.error), h('button', { class: 'btn', onclick: load }, 'Try again')] : 'Loading…');
+    const people = new Map();
+    for (const c of inList(st.list)) if (c.actor) people.set(c.actor, (people.get(c.actor) || 0) + 1);
+    // the person picked has nothing left in this list (all answered, or another list): back to everyone,
+    // instead of an empty "Nothing here." with no chip to click
+    if (st.person && !people.has(st.person)) st.person = '';
     const list = rows();
     if (!list.some((c) => keyOf(c) === st.sel)) st.sel = list.length ? keyOf(list[0]) : null;
     const cur = list.find((c) => keyOf(c) === st.sel) || null;
     if (cur) { const n = list[list.indexOf(cur) + 1]; if (n) chatOf(n); }
-    const people = new Map();
-    for (const c of inList(st.list)) if (c.actor) people.set(c.actor, (people.get(c.actor) || 0) + 1);
     const chip = (name, label, n) => h('button', { class: `rd-person${st.person === name ? ' on' : ''}`, onclick: () => { st.person = name; st.sel = null; draw(); } }, label, h('span', null, String(n)));
     const note = [st.data.reviewed_today ? `${st.data.reviewed_today} ${isAdmin() ? 'reviewed' : 'looked over by you'} today` : null, st.data.settling ? `${st.data.settling} being checked` : null].filter(Boolean).join(' · ');
     return h('div', { class: 'tm-review rd' },
       h('div', { class: 'rd-bar' },
         h('div', { class: 'tm-filter rd-lists', role: 'tablist' }, LISTS.map(([k, label], i) => h('button', { class: `tm-tab${st.list === k ? ' on' : ''}`, role: 'tab', 'aria-selected': String(st.list === k), title: `Press ${i + 1}`, onclick: () => setList(k) }, label, h('span', null, String(inList(k).length))))),
         h('span', { class: 'muted rd-note' }, ['Last 24 hours', note].filter(Boolean).join(' · '))),
-      people.size > 1 ? h('div', { class: 'rd-people' }, chip('', 'Everyone', inList(st.list).length), [...people].sort((a, b) => b[1] - a[1]).map(([name, n]) => chip(name, name, n))) : null,
+      people.size > 1 || st.person ? h('div', { class: 'rd-people' }, chip('', 'Everyone', inList(st.list).length), [...people].sort((a, b) => b[1] - a[1]).map(([name, n]) => chip(name, name, n))) : null,
       h('div', { class: 'tm-rv-cols rd-cols' },
         h('ul', { class: 'tm-rv-list', 'aria-label': 'Chats' }, list.length ? list.map(row) : h('li', { class: 'tm-rv-none' }, 'Nothing here.')),
         detail(cur, list)),
