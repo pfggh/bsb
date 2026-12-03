@@ -5,7 +5,10 @@
  * Anghami profile / settings screenshots get a big "Copy Anghami ID" button.
  * The server (edge fn whish_status → public.whish_w2w_status) reads screenshots once with an AI model and
  * matches them against the transfers the Whish phone actually received. It reads the messages itself, so
- * nothing typed here can fake a "Confirmed". Badges update in place; app.js only calls DeskWhish.badge(m). */
+ * nothing typed here can fake a "Confirmed". Badges update in place; app.js only calls DeskWhish.badge(m).
+ * Since 2026-12-03 the server also decides the moment the message OR the Whish notification arrives
+ * (private.w2w_marks): the chat sends that answer with the message (m.w2w), so the badge is right on its
+ * first paint, and the chat list shows a chip (DeskWhish.chip(c.pay)). */
 (function () {
   'use strict';
   const C = window.DESK;
@@ -15,7 +18,9 @@
   const SLOW_MS = 60000;         // re-check "not found" now and then (a late Whish notification can still arrive)
   const state = new Map();       // message id -> { status, amount, currency, at }
   const els = new Map();         // message id -> Set of badge elements on screen
-  let timer = null, busy = false, fails = 0;
+  // answers the server stores when the payment / message arrives (m.w2w); 'checking' etc. are not sent
+  const FINAL = new Set(['confirmed', 'claimed', 'not_found', 'wrong_number', 'old', 'ambiguous', 'anghami']);
+  let timer = null, timerAt = 0, busy = false, fails = 0;
 
   const isImage = (m) => /^image/i.test(String(m.media_type || ''));
   const isW2W = (m) => !!m && m.dir !== 'Outgoing' && (RE.test(String(m.text || '')) || isImage(m));
@@ -92,6 +97,9 @@
     } else if (st === 'ambiguous') {
       b.title = 'The screenshot has no time and several transfers with this amount came in';
       b.append(el('span', 'w2w-ico', '?'), el('span', 'w2w-txt', 'Several payments with this amount: check Whish'));
+    } else if (st === 'claimed') {
+      b.title = 'This transfer reached the Whish phone, but another chat sent the same payment first. Check which order it pays for.';
+      b.append(el('span', 'w2w-ico', '!'), el('span', 'w2w-txt', `Paid ${money(s)}, but already sent in chat ${s.other ? phone(s.other) : 'of another customer'}`));
     } else if (st === 'confirmed') {
       b.title = s.paid_at ? `Received on the Whish phone at ${new Date(s.paid_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hourCycle: 'h12' })}` : '';
       b.append(el('span', 'w2w-ico', '✓'), el('span', 'w2w-txt', `Confirmed. amount: ${money(s)}`));
@@ -123,6 +131,13 @@
   function badge(m) {
     if (!isW2W(m) || C.demo) return null;
     const id = String(m.id);
+    // the server's stored answer: shown at once. A 'confirmed' always wins (a payment never un-arrives); other
+    // answers only fill in what this page has not checked itself yet (a cached chat may carry an older one).
+    const w = m.w2w;
+    if (w && FINAL.has(w.status)) {
+      const cur = state.get(id);
+      if (!cur || !FINAL.has(cur.status) || w.status === 'confirmed') state.set(id, { ...w, at: Date.now() });
+    }
     const b = el('div', 'w2w');
     if (isImage(m)) b.dataset.img = '1';
     b.setAttribute('role', 'status');
@@ -147,13 +162,17 @@
     return out.slice(0, 100);
   }
 
+  // A sooner request replaces a later pending one (a new badge must not wait behind the 60 s re-check).
   function schedule(ms) {
-    if (timer) return;
+    const at = Date.now() + ms;
+    if (timer && timerAt <= at) return;
+    clearTimeout(timer);
+    timerAt = at;
     timer = setTimeout(tick, ms);
   }
 
   async function tick() {
-    timer = null;
+    timer = null; timerAt = 0;
     if (busy) return schedule(1000);
     const ids = due();
     if (!ids.length) {
@@ -187,6 +206,26 @@
     schedule(waiting ? Math.min(FAST_MS * 2 ** Math.min(fails, 4), 60000) : SLOW_MS);
   }
 
+  // Chat list: the newest payment of the last 6 hours (server: desk.v_conv_json 'pay').
+  const CHIP = {
+    confirmed: ['w2wc-ok', '✓', (p) => `Paid ${money(p)}`, 'Whish payment received'],
+    checking: ['w2wc-wait', '$', () => 'Checking payment', 'The customer sent a W2W notice; waiting for the Whish phone'],
+    claimed: ['w2wc-warn', '!', (p) => `Paid ${money(p)} · other chat`, 'This payment was already sent in another chat'],
+    not_found: ['w2wc-bad', '!', () => 'Payment not found', 'No matching transfer reached the Whish phone: ask for a screenshot'],
+    wrong_number: ['w2wc-bad', '!', () => 'Wrong number', 'The receipt shows another receiver number'],
+    old: ['w2wc-warn', '?', () => 'Old receipt', 'The receipt is from an earlier payment'],
+    ambiguous: ['w2wc-warn', '?', () => 'Check Whish', 'Several payments with this amount came in'],
+  };
+  function chip(p) {
+    const d = p && CHIP[p.status];
+    if (!d || C.demo) return null;
+    const c = el('span', `w2wc ${d[0]}`);
+    c.title = d[3];
+    c.append(el('span', 'w2wc-ico', d[1]), el('span', null, d[2](p)));
+    return c;
+  }
+  const chipKey = (p) => (p && CHIP[p.status] ? `${p.status}|${p.amount ?? ''}|${p.id ?? ''}` : '');
+
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(40); });
-  window.DeskWhish = Object.freeze({ badge, isW2W });
+  window.DeskWhish = Object.freeze({ badge, isW2W, chip, chipKey });
 })();
