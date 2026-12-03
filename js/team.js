@@ -54,6 +54,8 @@
 
   async function load(quiet = false) {
     if (st.loading) return;
+    // "Today" / "Yesterday" / "Last 7 days" move with the clock (a panel left open overnight showed yesterday as Today)
+    if (st.preset) setPreset(st.preset);
     st.loading = true;
     if (!quiet) { st.error = ''; draw(); }
     if (st.tab === 'quality' && st.qKey !== `${st.from}|${st.to}`) loadQuality(true);
@@ -238,14 +240,20 @@
   function dayLog(p, day) {
     const key = `${p.id}|${day}`;
     let e = logs.get(key);
-    if (!e) {
-      e = { loading: true };
+    // today's log is still growing: fetched again (in the background) when it is more than a minute old
+    if (!e || (day === today() && !e.busy && U.now() - e.at > 60000)) {
+      const prev = e && e.rows ? e : null;
+      e = prev || { loading: true };
+      e.busy = true; e.at = U.now();
       logs.set(key, e);
-      U.api.call('team_log', { staff: p.id, day }).then((r) => { e.rows = r.rows || []; }, (err) => { e.error = err.message; }).finally(() => { e.loading = false; if (root) draw(); });
+      U.api.call('team_log', { staff: p.id, day }).then((r) => { e.rows = r.rows || []; e.error = ''; }, (err) => { if (!e.rows) e.error = err.message; })
+        .finally(() => { e.loading = false; e.busy = false; e.at = U.now(); if (root) draw(); });
     }
     if (e.loading) return h('p', { class: 'muted' }, 'Loading…');
     if (e.error) return h('p', { class: 'muted' }, `Could not load: ${e.error}`);
     if (!e.rows.length) return h('p', { class: 'muted' }, 'Nothing was sent, solved or labelled this day.');
+    // a very busy day is cut to its newest events; the server says how many there were in all
+    const total = Number(e.rows[0].total) || 0, shown = Number(e.rows[0].shown) || e.rows.length;
     const line = (f) => {
       const t = f.kind === 'sent' ? (f.ok === false ? 'Message failed to send' : f.what === 'closer' ? 'Closing message' : f.what === 'media' ? 'Photo, file or voice note' : 'Message')
         : f.kind === 'resolved' ? (f.what === 'sales' ? 'Marked complete' : `Solved${f.title ? ` (${f.title})` : ''}`) : f.kind === 'reopened' ? 'Reopened'
@@ -253,7 +261,8 @@
       return h('li', { class: f.kind === 'resolved' ? 'good' : f.ok === false ? 'bad' : '' }, h('time', null, fTime.format(new Date(f.at))), h('span', null, h('b', null, t), ' · ', chatLink(f.name, f.contact),
         f.text ? h('q', { dir: 'auto' }, f.text) : null));
     };
-    return h('ul', { class: 'tm-feed log' }, e.rows.map(line));
+    const list = h('ul', { class: 'tm-feed log' }, e.rows.map(line));
+    return total > shown ? [h('p', { class: 'tm-note' }, `Showing the last ${num(shown)} of ${num(total)} events of this day.`), list] : list;
   }
 
   // ---------------------------------------------------------------- quality
@@ -544,6 +553,7 @@
     U = helpers;
     if (root) return;
     if (!st.from) setPreset('today');
+    else if (st.preset) setPreset(st.preset);
     if (opts.tab) st.tab = opts.tab;
     if (st.tab === 'ai') st.tab = 'live';   // Radar moved to its own screen (js/radar.js)
     root = h('div', { class: 'team-screen', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Team activity' });

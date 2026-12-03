@@ -795,8 +795,16 @@
     const rows = (b.chats || []).filter((x) => !hiding.has(x.contact));
     if (replace) {
       const keep = S.active ? S.chats.find((x) => x.contact === S.active.contact) : null;
-      S.chats = reset ? rows : mergeOrder(S.chats, rows);
+      const old = S.chats;
+      S.chats = reset ? rows : mergeOrder(old, rows);
       if (reset) S.listFrozen = false;
+      // A refresh asks for at most 200 rows. Older chats the user already scrolled down to stay below them
+      // (they used to vanish on every refresh, and the list jumped and loaded them again).
+      if (!reset && rows.length && rows.length >= (b._limit || 60)) {
+        const edge = Math.min(...rows.map((x) => Date.parse(x.last_at)));
+        const have = new Set(S.chats.map((x) => x.contact));
+        for (const o of old) if (Date.parse(o.last_at) < edge && !have.has(o.contact) && !hiding.has(o.contact)) { S.chats.push(o); have.add(o.contact); }
+      }
       if (keep && !S.chats.some((x) => x.contact === keep.contact)) {
         const i = S.chats.findIndex((x) => x.last_at < keep.last_at);
         S.chats.splice(i < 0 ? S.chats.length : i, 0, keep);
@@ -822,9 +830,11 @@
     const thaw = S.listFrozen && !S.active && !listBusyUser();
     const sentSig = poll && !reset && !thaw && S.listSig && S.listSig.limit === limit ? S.listSig.sig : null;
     try {
-      const b = await api.call('inbox', listArgs({ limit, ...(sentSig ? { sig: sentSig } : {}) }));
+      const args = listArgs({ limit, ...(sentSig ? { sig: sentSig } : {}) });
+      const b = await api.call('inbox', args);
       if (seq !== S.listSeq) return;
       b._limit = limit;
+      S.listQ = args.q;   // the search the rows on screen belong to (Enter in the search box waits for it)
       const same = !!(b.unchanged && sentSig && b.chats == null);
       S.listSig = b.sig ? { sig: b.sig, limit } : null;
       applyList(b, !same, reset);
@@ -1004,8 +1014,19 @@
     }
     return null;
   }
+  // The number next to the list title: it must match the list. A search shows no number (the list is the
+  // results); one channel shows that channel's own count (only Unresolved has one per channel).
+  function headCount() {
+    if (S.q) return null;
+    if (S.line) {
+      if (S.view !== 'unresolved') return null;
+      const l = ((S.counts || {}).lines || {})[S.line];
+      return l && l.uncomplete != null ? l.uncomplete : null;
+    }
+    return viewCount();
+  }
   function renderListHead() {
-    const n = viewCount();
+    const n = headCount();
     const title = viewName();
     if (same($('#viewTitle'), JSON.stringify([title, n]))) return;
     $('#viewTitle').textContent = title;
@@ -1563,11 +1584,17 @@
     if (!l) return;
     try { await api.call('label', { contact, label_id: l.id, on: true }); } catch (e) { /* the label is a convenience */ }
   }
+  // V pressed twice / Solve double-clicked: the first press opened the next chat, the second would solve that one
+  // too (and skip the first one's undo). A press within 600 ms of the last one on another chat is ignored.
+  let lastComplete = { at: 0, contact: '' };
   function completeChat() {
     const a = S.active;
     if (!a || !a.data) return;
     const contact = a.contact;
     if (hiding.has(contact)) return; // V pressed twice: the first one is on its way
+    const t0 = Date.now();
+    if (t0 - lastComplete.at < 600 && lastComplete.contact !== contact) return;
+    lastComplete = { at: t0, contact };
     const name = displayName(a.data.conv);
     const t = a.data.thread;
     const inflight = unsent(contact).filter((x) => x.status === 'sending' && x.done).map((x) => x.done);
@@ -1963,7 +1990,11 @@
       if (s) replaced.add(s.request_id);  // ours has the retry button
       if (!ce) mine.push(p);
     }
-    for (const s of d.sends) { const t = Date.parse(s.at); if (!replaced.has(s.request_id) && t >= flT && t <= ceT) items.push({ ts: t, kind: 's', s }); }
+    for (const s of d.sends) {
+      const t = Date.parse(s.at);
+      if (s.status === 'failed' && sendHidden(s.request_id)) continue;   // discarded here, or sent again under a new id
+      if (!replaced.has(s.request_id) && t >= flT && t <= ceT) items.push({ ts: t, kind: 's', s });
+    }
     for (const p of mine) if (p.status !== 'failed') items.push({ ts: p.at, kind: 'p', p });
     items.sort((x, y) => x.ts - y.ts);
     // unsent ones stay at the bottom, under newer messages, where they cannot be missed
@@ -2967,7 +2998,9 @@
     // the box belongs to this chat: sendReply refuses if it is ever shown under another one
     const ta = h('textarea', { id: 'reply', rows: 1, placeholder: 'Write a reply…  (/ for quick replies)', value: S.active.draft || '', 'data-contact': S.active.contact });
     ta.addEventListener('input', () => {
-      autosize(ta); updateSend(); saveDraft(ta.value); if (ta.value === '/') { ta.value = ''; autosize(ta); updateSend(); openQuick(); }
+      // "/" opens the quick replies and is not kept as a draft (it used to come back as a stuck "/")
+      if (ta.value === '/') { ta.value = ''; autosize(ta); updateSend(); saveDraft(''); openQuick(); }
+      else { autosize(ta); updateSend(); saveDraft(ta.value); }
       // colleagues see "… is replying" (only the fact that this box is being typed in is sent)
       const was = api.isTyping();
       api.noteTyping(!!ta.value.trim());
@@ -3085,6 +3118,20 @@
     clearTimeout(outboxPaint);
     outboxPaint = setTimeout(() => { if (S.chats.length) renderList(); }, 0);
   }
+  // The server keeps a red "not sent" line for a failed attempt. Once this device discarded it, or sent the
+  // text again under a new request id, that line is done with: remember those ids (14 days, at most 300).
+  const HIDDEN_KEY = 'desk_hidden_sends';
+  function hiddenSends() { const v = store(HIDDEN_KEY); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+  let hiddenCache = hiddenSends();
+  const sendHidden = (rid) => !!rid && Object.prototype.hasOwnProperty.call(hiddenCache, rid);
+  function hideSend(rid) {
+    if (!rid) return;
+    const all = hiddenSends(), cut = Date.now() - 14 * 86400000;
+    all[rid] = Date.now();
+    const keepIds = Object.entries(all).filter(([, at]) => at > cut).sort((x, y) => y[1] - x[1]).slice(0, 300);
+    hiddenCache = Object.fromEntries(keepIds);
+    store(HIDDEN_KEY, hiddenCache);
+  }
   function forget(p) {
     const i = outbox.indexOf(p);
     if (i >= 0) outbox.splice(i, 1);
@@ -3097,7 +3144,10 @@
   function loadOutbox() {
     for (const e of box.mine(api.ident())) outbox.push(fromSaved(e));
     box.sweep();
-    window.addEventListener('storage', (e) => { if (e.key === box.KEY) syncOutbox(); });
+    window.addEventListener('storage', (e) => {
+      if (e.key === box.KEY) syncOutbox();
+      else if (e.key === HIDDEN_KEY) { hiddenCache = hiddenSends(); if (S.active) renderMessages(false); }
+    });
   }
   // another tab sent, discarded or failed one
   function syncOutbox() {
@@ -3156,6 +3206,7 @@
       try { return await api.call(op, { contact: p.contact, request_id: p.request_id, ...body }); }
       catch (e) {
         if (e.status !== 409 || !/this attempt failed/.test(e.message)) throw e;
+        hideSend(p.request_id);   // the failed attempt's red line goes; this message carries on under a new id
         p.request_id = uuid(); keep(p);
         return api.call(op, { contact: p.contact, request_id: p.request_id, ...body });
       }
@@ -3198,7 +3249,7 @@
     Object.assign(p, { status: 'sending', error: null, at: now() });
     keep(p); outboxChanged(); renderMessages(true); deliver(p);
   }
-  function dropPending(p) { forget(p); renderMessages(false); }
+  function dropPending(p) { hideSend(p.request_id); forget(p); renderMessages(false); }
 
   // ---- photos, files, voice notes (WhatsApp)
 
@@ -3865,9 +3916,20 @@
     };
     paintSort();
     let qTimer;
-    $('#search').addEventListener('keydown', (e) => {
+    // Enter opens the top result of THIS search: it runs the search now (no 250 ms wait) and waits for the
+    // answer, then opens the top row only if the box still says the same. (It used to open whatever row was
+    // on top before the answer came, often another customer.) The Enter never reaches the desk shortcuts.
+    $('#search').addEventListener('keydown', async (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault(); e.stopPropagation();
+      const box = e.target, q = box.value.trim();
+      if (q !== S.q || S.listQ !== q) {
+        clearTimeout(qTimer); S.q = q;
+        await refreshList(true);
+      }
+      if (box.value.trim() !== q || S.q !== q || S.listQ !== q) return;   // typed on meanwhile, or the search failed
       const f = ordered()[0];
-      if (e.key === 'Enter' && f) { e.preventDefault(); e.target.blur(); openChat(f.contact); }
+      if (f) { box.blur(); openChat(f.contact); }
     });
     $('#search').addEventListener('input', (e) => {
       clearTimeout(qTimer);
@@ -3921,6 +3983,7 @@
     setKind(t, kind);
   }
   function onKey(e) {
+    if (e.defaultPrevented) return;   // already handled (e.g. Enter in the search box): never a second action
     const el = document.activeElement;
     const typing = el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
     const k = e.key;
@@ -3946,7 +4009,7 @@
     // BSB combinations (work even while typing)
     if (ctrl && !e.shiftKey && (k === 'k' || k === 'K')) { e.preventDefault(); focusSearch(); return; }
     if (ctrl && !e.shiftKey && (k === 'm' || k === 'M')) { e.preventDefault(); focusReply(); return; }
-    if (ctrl && e.shiftKey && (k === 'E' || k === 'e')) { e.preventDefault(); completeChat(); return; }
+    if (ctrl && e.shiftKey && (k === 'E' || k === 'e')) { e.preventDefault(); if (!e.repeat) completeChat(); return; }
     if (ctrl && e.shiftKey && (k === 'U' || k === 'u')) { e.preventDefault(); markUnreadAndLeave(); return; }
     if (ctrl && e.shiftKey && (k === 'L' || k === 'l')) { e.preventDefault(); openLabelPicker(); return; }
     if (ctrl && e.shiftKey && (k === '[' || k === '{')) { e.preventDefault(); moveChat(-1); return; }
@@ -3968,8 +4031,8 @@
       case 'Tab': e.preventDefault(); moveChat(e.shiftKey ? -1 : 1); return;
       case 'Enter': if (pending) { e.preventDefault(); flushPending(); return; } if (S.active) { e.preventDefault(); focusReply(); } return;
       case 'r': case 'R': if (S.active) { e.preventDefault(); focusReply(); } return;
-      case 'v': if (S.active) { e.preventDefault(); completeChat(); } return;
-      case 'V': if (S.active) { e.preventDefault(); completeChat(); } return;
+      // a held key repeats: only the first press solves
+      case 'v': case 'V': if (S.active) { e.preventDefault(); if (!e.repeat) completeChat(); } return;
       case 'u': case 'U': if (S.active) { e.preventDefault(); markUnreadAndLeave(); } return;
       case 'l': case 'L': if (S.active) { e.preventDefault(); openLabelPicker(); } return;
       case 's': case 'S': if (S.active) { e.preventDefault(); setKindKey('sales'); } return;
