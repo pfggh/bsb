@@ -1852,3 +1852,25 @@ body:has(.undo) .toasts { bottom: 116px; }
 /* Label picker footer: "Esc close" and "Manage labels" no longer break mid-phrase */
 .lp-foot { flex-wrap: wrap; row-gap: 4px; }
 .lp-foot > .muted, .lp-foot .link { white-space: nowrap; }
+
+/* Chat list polish (2026-12-03) */
+/* row divider starts under the name again (rows went to 13px padding + 11px gap: 3 + 13 + 46 + 11 = 73px) */
+.row + .row::before { left: 70px; }
+/* Arabic names and previews (dir="auto" on the text) keep their first words: an overflowing line is cut at its end (the left), with the "…" there */
+.row-prev { display: flex; }
+.row-prev .you { flex: none; white-space: pre; }
+.row-prev-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-name, .row-prev-t { text-align: left; }   /* short Arabic text stays on the name column's edge in every browser */
+/* a chat with no name shows its whole number; the channel pill gives way instead (full name in its tooltip) */
+.row-name.num { flex: 1 0 auto; }
+.row-top:has(.row-name.num) .row-line { flex: 0 1 auto; min-width: 0; display: block; line-height: 16px; }
+.row-top:has(.row-name.num) .row-line svg.i { vertical-align: -2px; margin-right: 3px; }
+/* the channel badge's ring matches the row behind it (hover, open, sent back) */
+.row:hover .av .ch { border-color: var(--hover); }
+.row.on .av .ch { border-color: var(--active); }
+.row.held .av .ch { border-color: color-mix(in srgb, var(--danger) 7%, var(--panel)); }
+.row.held:hover .av .ch, .row.held.on .av .ch { border-color: color-mix(in srgb, var(--danger) 12%, var(--panel)); }
+/* a placeholder that does not fit ends in "…" instead of a cut "( /" */
+.search input { text-overflow: ellipsis; }
+/* the closed slide-out sidebar no longer casts its shadow over the chat list */
+@media (max-width: 1180px) { .app:not(.side-open) .sidebar { box-shadow: none; } }
