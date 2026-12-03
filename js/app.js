@@ -41,6 +41,7 @@
   const ICONS = {
     search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
     sort: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     unread: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>',
     all: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -1093,7 +1094,7 @@
     S.detailsNarrow = false;
     DeskApi.setChat(contact);
     const a = S.active = { contact, data: null, customer: null, draft: (store('desk_drafts') || {})[contact] || '',
-      nodes: new Map(), media: new Map(), sig: '', srvSig: null, hist: newHist(), floor: null };
+      nodes: new Map(), media: new Map(), sig: '', srvSig: null, hist: newHist(), floor: null, ceil: null };
     history.replaceState(null, '', `#c=${contact}`);
     markActiveRow(contact);
     renderChatSkeleton(S.chats.find((x) => x.contact === contact));
@@ -1101,7 +1102,7 @@
     hydrate(contact);
     // A chat seen (or prefetched) in the last minute shows at once; the poll below refreshes it.
     const hit = chatCache.get(contact);
-    if (hit && Date.now() - hit.at < 60000) {
+    if (hit && Date.now() - hit.at < (hit.hist && hit.hist.extended ? 15 * 60000 : 60000)) {
       a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.loaded = hit.d.messages.length;
       if (hit.hist) { a.hist.hits = hit.hist.hits; a.hist.extended = hit.hist.extended; }
       renderChat(true);
@@ -1122,11 +1123,14 @@
     chatCache.delete(contact);
     chatCache.set(contact, { d, sig: sigv, srvSig, at: Date.now(), hist: hist && { hits: hist.hits, extended: hist.extended } });
     if (chatCache.size > 12) chatCache.delete(chatCache.keys().next().value);
+    // long histories take memory: keep the two most recent
+    const big = [...chatCache.entries()].filter(([, v]) => v.hist && v.hist.extended);
+    for (const [k] of big.slice(0, Math.max(0, big.length - 2))) chatCache.delete(k);
   }
   const prefetching = new Set();
   async function prefetchChat(contact) {
     const hit = chatCache.get(contact);
-    if (prefetching.has(contact) || (hit && Date.now() - hit.at < 30000) || document.hidden) return;
+    if (prefetching.has(contact) || (hit && (Date.now() - hit.at < 30000 || (hit.hist && hit.hist.extended))) || document.hidden) return;
     prefetching.add(contact);
     try { const d = await api.call('chat', { contact, limit: 80 }); if (!d.unchanged && d.conv && Array.isArray(d.messages)) cachePut(contact, d, sig(d), d.sig ? { sig: d.sig, limit: 80 } : null); } catch (e) { /* only a head start */ }
     finally { prefetching.delete(contact); }
@@ -1208,6 +1212,11 @@
       if (!prev) renderChat(true);
       else if (changed) {
         const newIn = d.messages.length && d.messages.at(-1).id !== prev.messages.at(-1)?.id && d.messages.at(-1).dir === 'Incoming';
+        const box0 = $('#msgs');
+        if (newIn && box0 && (!box0._stick || a.ceil)) {
+          const was = prev.messages.length ? tsOf(prev.messages[prev.messages.length - 1]) : 0;
+          a.unseen = (a.unseen || 0) + d.messages.filter((m) => m.dir === 'Incoming' && tsOf(m) > was).length;
+        }
         renderHead(); renderSysbar(); renderLabelbar(); renderMessages(false); renderComposerState(); renderDetails();
         if (newIn && !document.hidden) markRead(a.contact);
       } else noteMedia(d);
@@ -1225,10 +1234,13 @@
       h('div', { class: 'labelbar', id: 'labelbar', role: 'toolbar', 'aria-label': 'Your labels' }),
       h('div', { class: 'hist-float', id: 'histFloat', role: 'status', 'aria-live': 'polite' }),
       h('div', { class: 'msgs', id: 'msgs' }),
+      h('div', { class: 'jump-float', id: 'jumpFloat' }),
       h('div', { class: 'composer-wrap', id: 'composerWrap' }));
     const box = $('#msgs');
     box._stick = true;
-    box.addEventListener('scroll', () => { box._stick = nearBottom(box); histScroll(box); }, { passive: true });
+    // pictures, voice players and transcripts that grow after they are drawn must not move what you read
+    box._sizes = typeof ResizeObserver === 'function' ? new ResizeObserver((es) => holdView(box, es)) : null;
+    box.addEventListener('scroll', () => { box._stick = !(S.active && S.active.ceil) && nearBottom(box); histScroll(box); }, { passive: true });
     // already at the top (or a chat too short to scroll): a wheel / swipe upwards counts as reaching the top
     // one swipe of a trackpad sends many wheel events: only the first of a gesture counts
     box.addEventListener('wheel', (e) => {
@@ -1767,6 +1779,8 @@
       ['J', '↓', 'Next chat', 'Tab · Alt+↓'],
       ['K', '↑', 'Previous chat', 'Shift+Tab · Alt+↑'],
       ['Esc', null, 'Leave the message box, then close the chat', ''],
+      ['Home', null, 'Earlier messages of the open chat (press again: the whole history)', ''],
+      ['End', null, 'Back to the newest messages', ''],
       ['1', '2', 'Views: 1 Unresolved · 2 Sales · 3 All chats', ''],
       ['/', 'F', 'Search', 'Ctrl+K'],
       ['M', null, 'My day: your own numbers, thank-yous and stars (only you see them)', ''],
@@ -1906,12 +1920,16 @@
     const box = $('#msgs');
     if (!box || !S.active || !S.active.data) return;
     const d = S.active.data;
-    const stick = scroll || nearBottom(box);
+    // reading far back (the newest are not drawn): never jump to the bottom on our own
+    const stick = !S.active.ceil && (scroll || nearBottom(box));
     // the line at the top of the view stays exactly where it is, whatever is added or removed above it
     const anchor = stick ? null : viewAnchor(box);
     // Long histories: only the newest part is drawn; scrolling up draws more from memory (histScroll).
     if (!S.active.floor && !S.active.painted && d.messages.length > RENDER_MAX) S.active.floor = msgKey(d.messages[d.messages.length - RENDER_START]);
     const fl = S.active.floor, flT = fl ? fl.t : -Infinity;
+    // and at most DRAW_MAX at a time: far up in a very long chat the newest are left out until you scroll back
+    const ce = S.active.ceil, ceT = ce ? ce.t : Infinity;
+    const endI = ce ? Math.min(d.messages.length, floorIndex(d.messages, ce) + 1) : d.messages.length;
     // reactions go onto the message they react to (when it is loaded)
     const byMid = new Map(d.messages.filter((m) => m.message_id).map((m) => [m.message_id, m]));
     const reactions = new Map();
@@ -1925,11 +1943,11 @@
       }
     }
     const items = [];
-    for (let i = fl ? floorIndex(d.messages, fl) : 0; i < d.messages.length; i++) {
+    for (let i = fl ? floorIndex(d.messages, fl) : 0; i < endI; i++) {
       const m = d.messages[i];
       if (!attached.has(m.id)) items.push({ ts: tsOf(m), kind: 'm', m });
     }
-    for (const e of d.events) { const t = Date.parse(e.at); if (t >= flT) items.push({ ts: t, kind: 'e', e }); }
+    for (const e of d.events) { const t = Date.parse(e.at); if (t >= flT && t <= ceT) items.push({ ts: t, kind: 'e', e }); }
     const sendById = new Map(d.sends.map((s) => [s.request_id, s]));
     const mine = [], replaced = new Set();
     for (const p of unsent(S.active.contact)) {
@@ -1937,9 +1955,9 @@
       if (p.status === 'failed' && (s ? s.status === 'sent' : arrived(d, p))) { forget(p); continue; } // it did reach the customer
       if (s && !(s.status === 'failed' && p.status === 'failed')) continue; // the server's own line shows it
       if (s) replaced.add(s.request_id);  // ours has the retry button
-      mine.push(p);
+      if (!ce) mine.push(p);
     }
-    for (const s of d.sends) if (!replaced.has(s.request_id) && Date.parse(s.at) >= flT) items.push({ ts: Date.parse(s.at), kind: 's', s });
+    for (const s of d.sends) { const t = Date.parse(s.at); if (!replaced.has(s.request_id) && t >= flT && t <= ceT) items.push({ ts: t, kind: 's', s }); }
     for (const p of mine) if (p.status !== 'failed') items.push({ ts: p.at, kind: 'p', p });
     items.sort((x, y) => x.ts - y.ts);
     // unsent ones stay at the bottom, under newer messages, where they cannot be missed
@@ -1998,22 +2016,27 @@
         const m = it.m, rx = reactions.get(m.id);
         const src = api.mediaSource(m);
         put(`m:${m.id}`, `${msgSig(m)}|${src ? (src.ours ? 'o' : 'r') : ''}|${first ? 1 : 0}|${rx ? JSON.stringify(rx) : ''}|${serverNew && isVoiceIn(m) ? 1 : 0}`,
-          () => bubble(m, first, rx), m.dir !== 'Outgoing' && it.ts > newest);
+          () => watchSize(box, bubble(m, first, rx), src || isVoiceIn(m) || !/^(text|none|)$/i.test(String(m.media_type || ''))), m.dir !== 'Outgoing' && it.ts > newest);
         if (m.transcript != null) trSync(m);
         if (src) noteSrc(`m:${m.id}`, src.url);
       } else if (it.kind === 's') {
         const s = it.s;
-        put(`s:${s.request_id}`, sig([s, first]), () => sendBubble(s, first));
+        put(`s:${s.request_id}`, sig([s, first]), () => watchSize(box, sendBubble(s, first), !!s.media));
         if (s.media && s.media.url) noteSrc(`s:${s.request_id}`, s.media.url);
       } else {
         const p = it.p;
         put(`p:${p.id}`, JSON.stringify([p.status, p.error, p.text, first, !!p.preview, !!p.lost, p.at]), () => pendingBubble(p, first), true);
       }
     }
-    for (const f of d.scheduled || []) put(`f:${f.id}`, JSON.stringify([f.body, f.due_at]), () => scheduledLine(f));
-    if (d.fu_alert && d.fu_alert.kind) put('fu-alert', JSON.stringify([d.fu_alert.kind, d.fu_alert.at]), () => alertLine(d.fu_alert));
+    if (ce) {
+      const below = d.messages.length - endI;
+      put('bottom', String(below), () => h('div', { class: 'hist-top' }, h('button', { class: 'hist-btn', type: 'button', onclick: () => { const a1 = S.active; if (a1) revealDown(a1); } },
+        `${below.toLocaleString('en-US')} newer message${below === 1 ? '' : 's'}`), h('button', { class: 'hist-btn', type: 'button', onclick: jumpLatest }, 'Newest')));
+    }
+    if (!ce) for (const f of d.scheduled || []) put(`f:${f.id}`, JSON.stringify([f.body, f.due_at]), () => scheduledLine(f));
+    if (!ce && d.fu_alert && d.fu_alert.kind) put('fu-alert', JSON.stringify([d.fu_alert.kind, d.fu_alert.at]), () => alertLine(d.fu_alert));
     // desk v6 (live): the open alerts of this chat and its waiting / promised state
-    if (d.v6) {
+    if (!ce && d.v6) {
       for (const al of d.v6.alerts || []) if (V6_ALERT[al.kind]) put(`v6a:${al.kind}`, JSON.stringify([al.kind, al.since_at, al.reason]), () => v6AlertLine(al));
       if (d.v6.state === 'waiting_customer' || d.v6.state === 'promised') put('v6s', JSON.stringify([d.v6.state, d.v6.remind_at, d.v6.reason]), () => v6StateLine(d.v6));
     }
@@ -2031,6 +2054,8 @@
     if (!placed) reconcile(box, want);
     if (stick) box.scrollTop = box.scrollHeight;
     else keepAnchor(box, anchor);
+    noteFresh(box);
+    paintJump(a);
   }
   // The follow-up engine noticed something staff must act on (it never answers these itself).
   function alertLine(x) {
@@ -2096,7 +2121,7 @@
     const hit = a && a.media.get(key);
     // same kind, or (BSB link -> our copy) an element that already plays / loaded: keep it
     if (hit && (hit.kind === kind || inUse(hit.media))) { hit.latest = url; return hit.el; }
-    const ent = { kind, url, latest: url, el: null, media: null };
+    const ent = { kind, url, latest: url, el: null, media: null, key };
     build(ent);
     if (a) a.media.set(key, ent);
     return ent.el;
@@ -2138,6 +2163,14 @@
         }
         return;
       }
+      if (!ent.relinking && ent.key && ent.key.startsWith('m:')) {
+        ent.relinking = true;
+        relink(ent).then((url) => {
+          if (url && url !== el.getAttribute('src')) { ent.latest = ent.url = url; ent.failed = false; el.src = url; }
+          else { ent.failed = true; if (onGiveUp) onGiveUp(); }
+        });
+        return;
+      }
       ent.failed = true;
       if (onGiveUp) onGiveUp();
     });
@@ -2152,7 +2185,7 @@
   // repeats by id, so messages sharing a second at a page edge are never skipped.
   const PAGE_FEW = 120, PAGE_ALL = 300;     // the server sends at most 300 per call
   const POLL_WINDOW = 120;                  // newest messages refreshed by the poll once older ones are loaded
-  const RENDER_MAX = 900, RENDER_START = 400, REVEAL = 300;
+  const RENDER_MAX = 900, RENDER_START = 400, REVEAL = 300, DRAW_MAX = 2500;
   const newHist = () => ({ hits: 0, busy: null, err: null, armed: true, extended: false, pre: null, stop: false, quietUntil: 0, flash: null });
   const tsCache = new WeakMap();
   function tsOf(m) { let t = tsCache.get(m); if (t === undefined) { t = Date.parse(m.ts); tsCache.set(m, t); } return t; }
@@ -2185,7 +2218,7 @@
       if (inWin.has(m.id)) { touches = true; break; }
       if (tsOf(m) < winOld) break;
     }
-    if (!touches) { a.hist = newHist(); a.floor = null; return d; }
+    if (!touches) { a.hist = newHist(); a.floor = null; a.ceil = null; return d; }
     const keep = [];
     for (const m of prev.messages) { if (tsOf(m) > winOld) break; if (!inWin.has(m.id)) keep.push(m); }
     const out = Object.assign({}, d, { messages: keep.concat(d.messages), more: prev.more });
@@ -2285,7 +2318,22 @@
     if (!a.floor || !a.data) return false;
     const i = floorIndex(a.data.messages, a.floor);
     if (i <= 0) return false;
-    a.floor = msgKey(a.data.messages[Math.max(0, i - REVEAL)]);
+    const lo = Math.max(0, i - REVEAL);
+    a.floor = msgKey(a.data.messages[lo]);
+    const hi = a.ceil ? floorIndex(a.data.messages, a.ceil) : a.data.messages.length - 1;
+    if (hi - lo + 1 > DRAW_MAX) a.ceil = msgKey(a.data.messages[lo + DRAW_MAX - 1]);
+    renderMessages(false);
+    return true;
+  }
+  // back down towards the newest: draw what was left out below, drop what is far above
+  function revealDown(a) {
+    if (!a.ceil || !a.data) return false;
+    const L = a.data.messages, ci = floorIndex(L, a.ceil);
+    const hi = ci + REVEAL;
+    a.ceil = hi >= L.length - 1 ? null : msgKey(L[hi]);
+    const end = a.ceil ? hi : L.length - 1;
+    const lo = a.floor ? floorIndex(L, a.floor) : 0;
+    if (end - lo + 1 > DRAW_MAX) a.floor = msgKey(L[end - DRAW_MAX + 1]);
     renderMessages(false);
     return true;
   }
@@ -2299,6 +2347,12 @@
     a.hist.quietUntil = Date.now() + 600;
     if (a.hist.hits === 0) loadFew(a); else loadAll(a);
   }
+  function histHome() {
+    const box = $('#msgs'), a = S.active;
+    if (!box || !a) return;
+    if (box.scrollTop > 4) { box._stick = false; box.scrollTop = 0; return; }   // the scroll event does the rest
+    a.hist.armed = false; a.hist.quietUntil = 0; histTop(box);
+  }
   let histRaf = 0;
   function histScroll(box) {
     if (histRaf) return;
@@ -2306,8 +2360,10 @@
       histRaf = 0;
       const a = S.active;
       if (!a || !a.data) return;
+      paintJump(a);
       // memory first: draw more well before the top comes into view, so scrolling never stops
       if (box.scrollTop < box.clientHeight * 1.5 && hiddenCount(a) > 0) { reveal(a); return; }
+      if (a.ceil && box.scrollHeight - box.scrollTop - box.clientHeight < box.clientHeight * 1.5) { revealDown(a); return; }
       // a page of earlier messages is fetched while you scroll towards the top, so the first reach is instant
       const up = box.scrollTop < (box._lastTop ?? Infinity);
       box._lastTop = box.scrollTop;
@@ -2363,11 +2419,20 @@
     let body = null, cls = '';
     if (a.hist.busy === 'all') {
       const n = d.messages.length - (a.hist.startN || 0);
-      body = [h('span', { class: 'hist-spin', 'aria-hidden': 'true' }),
-        h('span', null, `Loading the whole history · ${n.toLocaleString('en-US')} earlier message${n === 1 ? '' : 's'}`,
-          d.messages.length ? h('span', { class: 'hist-sub' }, ` · back to ${fmtMonthY.format(new Date(d.messages[0].ts))}`) : null),
-        h('button', { class: 'hist-btn', type: 'button', onclick: () => { a.hist.stop = true; } }, 'Stop')];
-    } else if (a.hist.flash === 'done' || (a.hist.flash === 'start' && a.hist.hits >= 2)) {
+      const txt = `Loading the whole history · ${n.toLocaleString('en-US')} earlier message${n === 1 ? '' : 's'}`;
+      const sub = d.messages.length ? ` · back to ${fmtMonthY.format(new Date(d.messages[0].ts))}` : '';
+      // built once, then only the words change: a Stop button rebuilt on every page could swallow a click
+      if (el._mode === 'all' && el._txt) { el._txt.textContent = txt; el._sub.textContent = sub; el.className = 'hist-float on'; return; }
+      el._txt = h('span', null, txt); el._sub = h('span', { class: 'hist-sub' }, sub);
+      el._mode = 'all';
+      el.className = 'hist-float on';
+      el.replaceChildren(h('div', { class: 'hist-pill' }, h('span', { class: 'hist-spin', 'aria-hidden': 'true' }),
+        h('span', null, el._txt, el._sub),
+        h('button', { class: 'hist-btn', type: 'button', onclick: () => { a.hist.stop = true; el._txt.textContent = 'Stopping…'; } }, 'Stop')));
+      return;
+    }
+    el._mode = null;
+    if (a.hist.flash === 'done' || (a.hist.flash === 'start' && a.hist.hits >= 2)) {
       cls = 'ok';
       body = [icon('check', 'xs'), h('span', null, `Whole history loaded · ${d.messages.length.toLocaleString('en-US')} messages since ${fmtDayY.format(new Date(d.messages[0].ts))}`)];
       a.hist.flash = null;
@@ -2394,12 +2459,107 @@
     let i = lo;
     while (i < n && !(kids[i].classList.contains('msg') && kids[i].dataset.id)) i++;
     const el = kids[i < n ? i : lo];
-    return { el, y: el.getBoundingClientRect().top };
+    return { el, id: el.dataset.id || null, y: el.getBoundingClientRect().top };
   }
   function keepAnchor(box, an) {
-    if (!an || !an.el.isConnected) return;
-    const dy = an.el.getBoundingClientRect().top - an.y;
+    if (!an) return;
+    // the bubble may have been rebuilt (its grouping with the message above changed): find it again by id
+    let el = an.el;
+    if (!el.isConnected && an.id) el = box.querySelector(`.msg[data-id="${an.id}"]`);
+    if (!el || !el.isConnected) return;
+    const dy = el.getBoundingClientRect().top - an.y;
     if (dy) box.scrollTop += dy;
+  }
+  // A photo, voice player or transcript that grows after it was drawn: when it sits above what you are
+  // reading, scroll by exactly what it grew, so the text in view does not move. (Measured per element, so
+  // it never mixes up a size change with your own scrolling.)
+  const lastH = new WeakMap();
+  function holdView(box, entries) {
+    if (!box.isConnected) return;
+    const top = box.getBoundingClientRect().top;
+    const changed = [];
+    for (const e of entries) {
+      const el = e.target;
+      if (!el.isConnected) { box._sizes.unobserve(el); continue; }
+      const hNow = e.borderBoxSize && e.borderBoxSize[0] ? e.borderBoxSize[0].blockSize : el.getBoundingClientRect().height;
+      const hWas = lastH.get(el);
+      lastH.set(el, hNow);
+      if (hWas !== undefined && hNow !== hWas) changed.push({ y: el.getBoundingClientRect().top, d: hNow - hWas });
+    }
+    // top to bottom; each judged by where it was before the ones above it grew (they pushed it down)
+    changed.sort((p, q) => p.y - q.y);
+    let grow = 0;
+    for (const c of changed) if (c.y - grow < top - 1) grow += c.d;   // it starts above the view
+    if (box._stick) { box.scrollTop = box.scrollHeight; return; }
+    if (!grow) return;
+    // some browsers keep whole pixels only: carry the fraction over, or many photos add up to a visible jump
+    const want = box.scrollTop + grow + (box._rest || 0);
+    box.scrollTop = want;
+    box._rest = Math.abs(want - box.scrollTop) < 1 ? want - box.scrollTop : 0;
+  }
+  function watchSize(box, node, may) {
+    if (may && box._sizes && node) { box._sizes.observe(node); (box._fresh || (box._fresh = [])).push(node); }
+    return node;
+  }
+  // the height a new bubble has when it is placed: a photo that loads before the first size report still counts
+  function noteFresh(box) {
+    const L = box._fresh;
+    if (!L || !L.length) return;
+    box._fresh = [];
+    for (const el of L) if (el.isConnected && !lastH.has(el)) lastH.set(el, el.getBoundingClientRect().height);
+  }
+  // "↓" back to the newest messages, with how many arrived while you were reading further up.
+  function paintJump(a) {
+    const el = $('#jumpFloat'), box = $('#msgs');
+    if (!el || !box || S.active !== a) return;
+    const far = !!a.ceil || box.scrollHeight - box.scrollTop - box.clientHeight > box.clientHeight * 0.8;
+    if (!far) a.unseen = 0;
+    const key = `${far}|${a.unseen || 0}`;
+    if (el._k === key) return;
+    el._k = key;
+    el.classList.toggle('on', far);
+    el.replaceChildren(h('button', { class: 'jump-btn', type: 'button', title: 'Back to the newest messages (End)', 'aria-label': 'Back to the newest messages',
+      onclick: () => jumpLatest() }, a.unseen ? h('span', { class: 'jump-n' }, a.unseen > 99 ? '99+' : String(a.unseen)) : null, icon('down')));
+  }
+  function jumpLatest() {
+    const box = $('#msgs'), a = S.active;
+    if (!box) return;
+    if (a && a.ceil && a.data) {        // far back in a very long chat: draw the newest part again, at once
+      a.ceil = null;
+      a.floor = msgKey(a.data.messages[Math.max(0, a.data.messages.length - RENDER_START)]);
+      renderMessages(true);
+      return;
+    }
+    box._stick = true;
+    // a short way glides; a long way jumps (photos loading on the way would cut a long glide short)
+    const far = box.scrollHeight - box.scrollTop - box.clientHeight > box.clientHeight * 2;
+    if (far || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      box.scrollTop = box.scrollHeight;
+      if (far) once(box, 'jumped');
+    } else box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+    if (a) { a.unseen = 0; paintJump(a); }
+  }
+  // A photo / voice note whose signed link expired (a chat open for over an hour, or history loaded long ago):
+  // ask the server for that part of the chat again, once per message, and use the fresh link.
+  const relinked = new Set();
+  async function relink(ent) {
+    const a = S.active;
+    const id = ent && ent.key && ent.key.startsWith('m:') ? Number(ent.key.slice(2)) : NaN;
+    if (!a || !a.data || !Number.isFinite(id) || relinked.has(a.contact + ':' + id)) return null;
+    relinked.add(a.contact + ':' + id);
+    const m = a.data.messages.find((x) => x.id === id);
+    if (!m) return null;
+    try {
+      const d = await api.call('chat', { contact: a.contact, limit: 40, before: new Date(tsOf(m) + 1).toISOString() });
+      if (S.active !== a) return null;
+      const fresh = new Map(d.messages.map((x) => [x.id, x]));
+      for (const x of a.data.messages) {
+        const f = fresh.get(x.id);
+        if (f && f.media && f.media !== x.media) { x.media = f.media; noteSrc(`m:${x.id}`, f.media); relinked.add(a.contact + ':' + x.id); }
+      }
+      const src = api.mediaSource(fresh.get(id) || {});
+      return src ? src.url : null;
+    } catch (e) { return null; }
   }
   function mergeEvents(a, b) {
     const seen = new Set();
@@ -2408,9 +2568,14 @@
   function jumpTo(id) {
     let el = document.querySelector(`.msg[data-id="${id}"]`);
     const a = S.active;
-    if (!el && a && a.data && a.floor) {
-      const m = a.data.messages.find((x) => x.id === id);
-      if (m) { const i = a.data.messages.indexOf(m); a.floor = msgKey(a.data.messages[Math.max(0, i - 20)]); renderMessages(false); el = document.querySelector(`.msg[data-id="${id}"]`); }
+    if (!el && a && a.data && (a.floor || a.ceil)) {
+      const L = a.data.messages, i = L.findIndex((x) => x.id === id);
+      if (i >= 0) {
+        const lo = Math.max(0, i - 20);
+        a.floor = msgKey(L[lo]);
+        a.ceil = L.length - lo > DRAW_MAX ? msgKey(L[lo + DRAW_MAX - 1]) : null;
+        renderMessages(false); el = document.querySelector(`.msg[data-id="${id}"]`);
+      }
     }
     if (!el) { toast(a && a.data && a.data.more ? 'That message is further up: scroll to the top to load earlier messages' : 'That message is not in this chat'); return; }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -3663,6 +3828,8 @@
 
     switch (k) {
       case 'j': case 'ArrowDown': e.preventDefault(); moveChat(1); return;
+      case 'End': if (S.active) { e.preventDefault(); jumpLatest(); } return;
+      case 'Home': if (S.active) { e.preventDefault(); histHome(); } return;
       case 'k': case 'ArrowUp': e.preventDefault(); moveChat(-1); return;
       case 'Tab': e.preventDefault(); moveChat(e.shiftKey ? -1 : 1); return;
       case 'Enter': if (pending) { e.preventDefault(); flushPending(); return; } if (S.active) { e.preventDefault(); focusReply(); } return;
