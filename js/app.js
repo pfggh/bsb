@@ -892,7 +892,8 @@
     const unsolved = todo(c.sys);
     const late = unsolved && c.sys.kind === 'support' && c.last_in_at && now() - Date.parse(c.last_in_at) > LATE_MS;
     return JSON.stringify([unsolved, c.name, c.handle, c.channel, c.line, c.last_at, c.last_dir, c.last_by, c.last_text, c.unread, c.unread_n,
-      c.sys && c.sys.kind, c.sys && c.sys.status, c.labels, c.last_in_at, listTime(c.last_at), !!late, S.metaVer, S.me && S.me.name, !!c.scheduled, c.fu_alert || '', heldBy(c) || '', c.sys && c.sys.hold ? c.sys.hold.reason || '' : '', v6Key(c), failedCount(c.contact)]);
+      c.sys && c.sys.kind, c.sys && c.sys.status, c.labels, c.last_in_at, listTime(c.last_at), !!late, S.metaVer, S.me && S.me.name, !!c.scheduled, c.fu_alert || '', heldBy(c) || '', c.sys && c.sys.hold ? c.sys.hold.reason || '' : '', v6Key(c), failedCount(c.contact),
+      window.DeskWhish ? window.DeskWhish.chipKey(c.pay) : '']);
   }
   // An admin sent this chat back and nobody has replied to the customer since.
   function heldBy(c) {
@@ -910,6 +911,7 @@
           c.line ? h('span', { class: 'row-line', title: `Channel: ${lineName(c.line)}` }, lineIcon(c.line), rowLine(c.line)) : null,
           h('span', { class: 'row-time', title: fmtFull.format(new Date(c.last_at)) }, listTime(c.last_at))),
         h('div', { class: 'row-mid' }, preview(c), hereChip(c.contact),
+          window.DeskWhish ? window.DeskWhish.chip(c.pay) : null,
           thanked(c) ? h('span', { class: 'row-heart', title: 'The customer said thanks', 'aria-label': 'The customer said thanks' }, '❤️') : null,
           c.scheduled ? h('span', { class: 'row-sched', title: 'An automatic follow-up is scheduled for this chat', 'aria-label': 'Message scheduled' }, icon('clock', 'xs')) : null,
           sb, rowDot(c)),
@@ -2204,7 +2206,7 @@
   const sigCache = new WeakMap();
   function msgSig(m) {
     let v = sigCache.get(m);
-    if (v === undefined) { v = JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, m.quoted, m.ad, m.ref, m.ai]); sigCache.set(m, v); }
+    if (v === undefined) { v = JSON.stringify([m.text, m.status, m.dir, m.ts, m.by, m.media_type, m.quoted, m.ad, m.ref, m.ai, m.w2w ? [m.w2w.status, m.w2w.amount, m.w2w.other] : 0]); sigCache.set(m, v); }
     return v;
   }
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));

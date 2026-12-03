@@ -92,3 +92,29 @@
   }
 }
 @keyframes angShine { 0% { transform: translateX(-120%); } 45%, 100% { transform: translateX(120%); } }
+
+/* Paid, but another chat sent the same payment first: amber, needs a look (2026-12-03) */
+.w2w-claimed { --amber: #9a6100; display: flex; color: var(--amber); background: rgba(240, 170, 30, .16); border-color: rgba(240, 170, 30, .45); padding-right: 14px; }
+.w2w-claimed .w2w-ico { color: #fff; background: #d18a00; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w2w-claimed { --amber: #f2c14e; } }
+:root[data-theme="dark"] .w2w-claimed { --amber: #f2c14e; }
+
+/* Chat list chip: the newest Whish payment of the last 6 hours (js/whish.js chip) */
+.w2wc {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px 0 3px;
+  border-radius: 999px; font: 700 10.5px/1 var(--font); white-space: nowrap; border: 1px solid transparent;
+}
+.w2wc-ico { width: 13px; height: 13px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; font-weight: 800; color: #fff; }
+.w2wc-ok { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.w2wc-ok .w2wc-ico { background: var(--ok); }
+.w2wc-wait { color: var(--accent); background: var(--accent-soft); }
+.w2wc-wait .w2wc-ico { background: var(--accent); color: var(--on-accent); }
+.w2wc-warn { --amber: #9a6100; color: var(--amber); background: rgba(240, 170, 30, .16); border-color: rgba(240, 170, 30, .45); }
+.w2wc-warn .w2wc-ico { background: #d18a00; }
+.w2wc-bad { color: #fff; background: #d42a20; }
+.w2wc-bad .w2wc-ico { background: #fff; color: #d42a20; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w2wc-warn { --amber: #f2c14e; } }
+:root[data-theme="dark"] .w2wc-warn { --amber: #f2c14e; }
+@media (prefers-reduced-motion: no-preference) {
+  .w2wc { animation: w2wIn var(--m-dur, .28s) var(--m-spring, cubic-bezier(.34, 1.56, .64, 1)) both; }
+}
