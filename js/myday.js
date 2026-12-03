@@ -70,7 +70,7 @@
     const t = figures(d.today);
     return h('div', { class: 'md-tiles' },
       tile('Replies', num(t.replies), t.replies ? 'messages you sent' : 'none yet today', bestNote(d, 'replies')),
-      tile('Answered within 5 min', t.fastPct === null ? '–' : `${t.fastPct}%`, t.turns ? `${num(t.fast)} of ${plural(t.turns, 'customer message')} you answered first` : 'no customer answered first yet'),
+      tile('Answered in 5 min', t.fastPct === null ? '–' : `${t.fastPct}%`, t.turns ? `${num(t.fast)} of ${plural(t.turns, 'customer message')} you answered first` : 'no customer answered first yet'),
       tile('Solved', num(t.solves), t.solves ? `${num(t.stayed)} stayed solved` : 'support chats', bestNote(d, 'solves')),
       tile('Sales', num(t.sales), null, bestNote(d, 'sales')),
       tile('Thank-yous', num(t.thanks), t.thanks ? 'from customers' : 'No thank-yous yet today', bestNote(d, 'thanks')),
@@ -88,7 +88,7 @@
     const w = figures(d.week), p = figures(d.prev_week);
     const rows = [
       ['Replies', w.replies, p.replies],
-      ['Answered within 5 min', w.fastPct, p.fastPct, '%'],
+      ['Answered in 5 min', w.fastPct, p.fastPct, '%'],
       ['Solved', w.solves, p.solves],
       ['Stayed solved', w.stayed, p.stayed],
       ['Sales', w.sales, p.sales],

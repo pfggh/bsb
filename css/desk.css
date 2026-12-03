@@ -11,7 +11,7 @@
   --border-strong: #cdd6e3;
   --text: #0f1a2a;
   --text-2: #46546a;
-  --muted: #8592a6;
+  --muted: #647186;   /* 4.5:1 on --bg and --panel (was #8592a6: 2.9-3.2:1) */
   --accent: #1d6fd8;
   --accent-strong: #1559b3;
   --accent-soft: #e6effc;
@@ -105,6 +105,7 @@ a.btn { text-decoration: none; color: inherit; }
 .login-card h1 { margin: 0; font-size: 22px; }
 .login-card p { margin: -8px 0 4px; }
 .login-logo { width: 44px; height: 44px; border-radius: 12px; }
+.login-card .btn.block { justify-content: center; }   /* the menu rule .btn.block (flex-start) pushed "Sign in" to the left */
 .login-card label, .field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }
 input[type=email], input[type=password], input[type=text], input[type=search], select, textarea {
   width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel);
@@ -244,7 +245,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 }
 .chat-who { flex: 1; min-width: 0; }
 .chat-name { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-sub { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; }
+.chat-sub { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden;
+  /* a narrow header puts what does not fit whole on a second row instead of cutting it in half (phones: that row stays hidden) */
+  flex-wrap: wrap; row-gap: 3px; }
+.chat-sub > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-actions { display: flex; align-items: center; gap: 2px; }
 .win {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12px;
@@ -346,7 +350,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .msg.out { align-self: flex-end; background: var(--bubble-out); }
 .msg.first.in { border-top-left-radius: 3px; margin-top: 6px; }
 .msg.first.out { border-top-right-radius: 3px; margin-top: 6px; }
-.msg .text { white-space: pre-wrap; }
+/* Arabic / mixed lines: every line takes the direction of its first letter (punctuation, $ and numbers stay in place) */
+.msg .text { white-space: pre-wrap; unicode-bidi: plaintext; text-align: start; }
 .msg .text a { color: #027eb5; }
 .msg .meta {
   float: right; display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 -3px 12px; font-size: 11px;
@@ -386,6 +391,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
   background: color-mix(in srgb, var(--bubble-text) 6%, transparent); font-size: 12.5px; color: var(--bubble-text); text-decoration: none;
 }
 .ad small { display: block; color: var(--bubble-meta); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.ad > .muted { display: block; }
 .ev {
   align-self: center; display: inline-flex; align-items: center; gap: 6px; margin: 8px 0; padding: 4px 11px; border-radius: 999px;
   background: color-mix(in srgb, var(--panel) 92%, transparent); color: var(--text-2); font-size: 12px; box-shadow: var(--shadow-sm);
@@ -402,8 +408,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .composer textarea {
   flex: 1; min-height: 36px; max-height: 180px; resize: none; border: 0; padding: 8px 4px; background: transparent;
-  box-shadow: none !important; line-height: 1.4;
+  box-shadow: none !important; line-height: 1.4; unicode-bidi: plaintext; text-align: start; text-overflow: ellipsis;
 }
+.composer textarea:focus-visible { outline: none; } /* the box around it already shows the focus ring */
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; } /* one line on a phone, not two */
 .send-btn {
   width: 38px; height: 38px; border-radius: 11px; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center;
   transition: background .12s, opacity .12s;
@@ -669,9 +677,10 @@ svg.i.xs { width: 13px; height: 13px; }
 }
 .quote.q-out { border-left-color: var(--accent); }
 .quote b { font-size: 11.5px; color: var(--sales); } .quote.q-out b { color: var(--accent-strong); }
-.quote span { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; color: var(--text-2); }
-.msg.has-react { margin-bottom: 14px; }
-.reacts { position: absolute; bottom: -12px; right: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; font-size: 13px; box-shadow: var(--shadow-sm); }
+.quote span { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; color: var(--text-2); unicode-bidi: plaintext; text-align: start; }
+.msg.has-react { margin-bottom: 18px; }
+/* low enough not to cover the time and ticks of the bubble */
+.reacts { position: absolute; bottom: -17px; right: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; font-size: 13px; box-shadow: var(--shadow-sm); }
 .msg.in .reacts { right: auto; left: 10px; }
 .msg { position: relative; }
 .msg.flash { animation: flash 1.4s ease; }
@@ -1166,6 +1175,8 @@ button.tm-flag:hover { filter: brightness(.96); }
 .tm-markline.quiet { background: none; color: var(--bubble-meta); font-weight: 500; margin: 4px 0; }
 @media (max-width: 760px) {
   .tm-head { padding: 10px 12px 0; }
+  .tm-tabs { gap: 0; }
+  .tm-maintab { gap: 6px; padding: 0 8px; font-size: 14px; }   /* all four tabs fit a 360 px phone */
   .tm-story { margin-left: 16px; }
   .tm-fcards { grid-template-columns: 1fr; }
   .tm-ask { margin-left: 0; flex-basis: 100%; }
@@ -1248,6 +1259,7 @@ button.tm-flag:hover { filter: brightness(.96); }
   .tm-rv-cols { grid-template-columns: 1fr; }
   .tm-rv-list { max-height: 34vh; }
   .tm-rv-detail { min-height: 70vh; }
+  .tm-rv-empty { padding: 32px 16px; }
   .tm-scanline { margin-left: 0; } .tm-people { padding-left: 0; border-left: 0; }
   .tm-rv-keys { display: none; }
 }
@@ -1333,6 +1345,7 @@ button.tm-flag:hover { filter: brightness(.96); }
 .tm-ring-t { fill: none; stroke: var(--tm-track); stroke-width: 8; }
 .tm-ring-v { fill: none; stroke: var(--tm-series); stroke-width: 8; stroke-linecap: round; }
 .tm-ring.good .tm-ring-v { stroke: var(--tm-good); } .tm-ring.mid .tm-ring-v { stroke: var(--tm-warn); } .tm-ring.low .tm-ring-v { stroke: var(--tm-crit); }
+.tm-ring:not(.good):not(.mid):not(.low) .tm-ring-v { visibility: hidden; }   /* no score: the round cap of an empty arc drew a dot */
 .tm-ring-n { font-size: 22px; font-weight: 700; fill: var(--text); font-variant-numeric: tabular-nums; }
 .tm-meters { display: flex; flex-direction: column; gap: 8px; }
 .tm-m { display: grid; grid-template-columns: minmax(120px, 1.3fr) 1fr 44px; gap: 10px; align-items: center; font-size: 13px; }
@@ -1444,7 +1457,7 @@ button.tm-flag:hover { filter: brightness(.96); }
 .qp mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1px; }
 .qp-prev { border-left: 1px solid var(--border); background: var(--chat-bg); padding: 14px 16px; overflow-y: auto; display: grid; align-content: start; gap: 8px; }
 .qp-prev .cap { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
-.qp-bubble { justify-self: end; max-width: 100%; background: var(--bubble-out); color: var(--bubble-text); border-radius: 10px; padding: 8px 11px; white-space: pre-wrap; word-wrap: break-word; font-size: 13.5px; line-height: 1.45; box-shadow: 0 1px 1px rgba(0, 0, 0, .06); }
+.qp-bubble { justify-self: end; max-width: 100%; background: var(--bubble-out); color: var(--bubble-text); border-radius: 10px; padding: 8px 11px; white-space: pre-wrap; word-wrap: break-word; font-size: 13.5px; line-height: 1.45; box-shadow: 0 1px 1px rgba(0, 0, 0, .06); unicode-bidi: plaintext; text-align: start; }
 .qp-empty { padding: 18px 14px; color: var(--muted); font-size: 13px; display: grid; gap: 10px; justify-items: start; }
 .qp-foot { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
 .qp-foot .sp { flex: 1; }
@@ -1454,6 +1467,7 @@ button.tm-flag:hover { filter: brightness(.96); }
   .qp { grid-template-columns: 1fr; }
   .qp-top, .qp-foot { grid-column: 1; }
   .qp-prev { display: none; }
+  .qp-speed { display: none; } /* leaves the search hint readable instead of “Search quick replies: gp” */
 }
 #reply.flash { animation: replyFlash 700ms var(--m-out); }
 @keyframes replyFlash { 0% { box-shadow: 0 0 0 0 var(--accent); } 100% { box-shadow: 0 0 0 10px transparent; } }
@@ -1625,6 +1639,7 @@ p.md-none + .md-open { margin-top: 14px; }
 @media (max-width: 760px) {
   .md-head, .md-body { padding-left: 12px; padding-right: 12px; }
   .md-head .btn kbd { display: none; }
+  .md-title .muted { white-space: normal; }   /* "only you see this" was cut off */
   .md-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .md-cols { grid-template-columns: minmax(0, 1fr); }
   .md-wrow { grid-template-columns: minmax(0, 1fr) 58px 58px 58px; padding-left: 12px; padding-right: 12px; }
@@ -1815,3 +1830,25 @@ body:has(.undo) .toasts { bottom: 116px; }
   .pp-erow > :nth-child(4), .pp-erow > :nth-child(5) { grid-column: 1 / -1; order: 4; }
   .pp-erow.head { display: none; }
 }
+
+/* =====================================================================================
+   2026-12-03 UI pass (presentation only)
+   ===================================================================================== */
+/* System bar: with the details panel open the chat gets narrow; the Sales / Support / Ignore switch was squeezed
+   and cut ("Ignor", "Ign") and "AI 72%" broke over two lines. Keep them whole; the product menu wraps instead. */
+.sysbar .sys-left { flex-wrap: wrap; row-gap: 6px; }
+.sysbar .seg-kind, .sysbar .src { flex: none; }
+/* phones: no room for a second header row; what does not fit whole stays hidden instead of half-cut */
+@media (max-width: 760px) { .chat-sub { height: 20px; } }
+/* A narrow chat column (details panel open on a laptop, ~900px windows) gets the phone treatment: the window pill
+   shows only its icon (time left stays in its tooltip) and the "System" caption goes. */
+.chat-pane { container-type: inline-size; }
+@container (max-width: 620px) {
+  .win .wtxt { display: none; }
+  .sysbar .sys-title { display: none; }
+}
+/* Key hints inside blue buttons (Complete V, Now ↵) follow the button's text colour: white-on-light-blue in dark mode was unreadable. */
+.btn.primary kbd { color: var(--on-accent); background: color-mix(in srgb, var(--on-accent) 16%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
+/* Label picker footer: "Esc close" and "Manage labels" no longer break mid-phrase */
+.lp-foot { flex-wrap: wrap; row-gap: 4px; }
+.lp-foot > .muted, .lp-foot .link { white-space: nowrap; }
