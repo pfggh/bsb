@@ -93,6 +93,7 @@
     star: '<path d="m12 2.5 2.9 6 6.6.9-4.8 4.6 1.2 6.5-5.9-3.2-5.9 3.2 1.2-6.5-4.8-4.6 6.6-.9z"/>',
     day: '<path d="M12 3v4M5.2 8.2l2 2M18.8 8.2l-2 2M2 18h20M6.5 18a5.5 5.5 0 0 1 11 0M9 22h6"/>',
     radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.4 5.6"/><circle cx="12" cy="12" r="1"/>',
+    rules: '<path d="M10 6h11M10 12h11M10 18h11"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/>',
   };
   function icon(name, cls = '') {
     const span = document.createElement('span');
@@ -507,7 +508,7 @@
     try {
       const b = await api.call('boot', { view: /^(all|sales|unresolved|l\d+)$/.test(S.view) ? S.view : 'unresolved', line: S.line || null });
       S.me = b.me;
-      if (b.admin) S.adminFlags = b.admin.flags || 0;
+      if (b.admin) { S.adminFlags = b.admin.flags || 0; S.forwards = b.admin.forwards || 0; }
       if (typeof b.radar === 'number') S.radarOpen = b.radar;
       setMeta(b.meta);
       S.canned = b.canned || [];
@@ -578,6 +579,7 @@
           isAdmin ? h('button', { class: 'btn block', onclick: openTeam }, icon('team', 'sm'), 'Team & access tokens') : null,
           isAdmin ? h('button', { class: 'btn block', onclick: () => { closeModal(); openManage(); } }, icon('sliders', 'sm'), 'Labels & views') : null,
           isAdmin ? h('button', { class: 'btn block', onclick: () => { closeModal(); openQuickManage(); } }, icon('zap', 'sm'), 'Quick replies') : null,
+          isAdmin ? h('button', { class: 'btn block', onclick: () => { closeModal(); openRules(); } }, icon('rules', 'sm'), 'AI rules') : null,
           h('button', { class: 'btn block', onclick: (e) => {
             S.sounds = !S.sounds; store('desk_sounds', S.sounds);
             e.currentTarget.replaceChildren(icon(S.sounds ? 'bell' : 'belloff', 'sm'), S.sounds ? 'Sale bell sound: on' : 'Sale bell sound: off');
@@ -643,6 +645,43 @@
     closeSide();
     window.DeskRadar.open({ h, icon, toast, api, now, openChat, TZ, me: S.me, onCount: (n) => { S.radarOpen = n; renderNav(); } });
   }
+  // AI rules: what every automatic agent does, its switches, limits and today's numbers (js/rules.js). Admins only:
+  // the server refuses the data to anyone else, the button is just not drawn for them.
+  function openRules() {
+    if (!S.me || S.me.role !== 'admin') return;
+    if (!window.DeskRules) return toast('The AI rules page did not load; reload the page', 'error');
+    closeSide();
+    window.DeskRules.open({ h, icon, toast, api, now, TZ, me: S.me });
+  }
+  // Chats the AI follow-up answered because staff took over 3 hours: the owner's list (admins only).
+  async function openForwards() {
+    if (!S.me || S.me.role !== 'admin') return;
+    closeSide();
+    const body = h('div', { class: 'sheet-body' }, h('p', { class: 'hint' }, 'Loading…'));
+    openModal(h('div', { class: 'sheet' },
+      h('div', { class: 'sheet-head' }, h('h3', null, 'Forwarded to you by the AI'), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: closeModal }, icon('x'))),
+      body, h('div', { class: 'sheet-foot' }, h('button', { class: 'btn primary', onclick: closeModal }, 'Done'))), true);
+    let items = [];
+    const draw = () => {
+      if (!items.length) return body.replaceChildren(h('p', { class: 'hint' }, 'Nothing is waiting for you. A chat lands here when the AI had to send the Whish number because nobody answered for over 3 hours.'));
+      body.replaceChildren(h('p', { class: 'hint' }, 'The AI sent the Whish number in these chats because nobody answered for over 3 hours. “Seen” removes the red warning for the team.'),
+        h('ul', { class: 'fwd-list' }, items.map((x) => h('li', { class: 'fwd' },
+          h('div', { class: 'fwd-main' },
+            h('b', { dir: 'auto' }, x.name && /[\p{L}\p{N}]/u.test(x.name) ? x.name : /^\d+$/.test(String(x.contact)) ? '+' + x.contact : 'Customer'),
+            h('span', { class: 'fwd-meta' }, [`waited ${dur((Number(x.waited_min) || 0) * 60000)}`, x.staff ? `last staff: ${x.staff}` : 'no staff reply', x.created_at ? fmtFull.format(new Date(x.created_at)) : null,
+              x.bought ? 'bought since' : null].filter(Boolean).join(' · ')),
+            x.customer_line ? h('span', { class: 'fwd-line', dir: 'auto' }, `“${x.customer_line}”`) : null),
+          h('div', { class: 'fwd-acts' },
+            h('button', { class: 'btn sm', onclick: () => { closeModal(); openChat(String(x.contact)); } }, 'Open chat'),
+            h('button', { class: 'btn sm primary', onclick: async (e) => {
+              e.target.disabled = true;
+              try { await api.call('owner_forward_seen', { id: x.id }); items = items.filter((y) => y.id !== x.id); S.forwards = items.length; renderNav(); draw(); refreshList(); if (S.active) { S.active.srvSig = null; pollChat(); } }
+              catch (err) { e.target.disabled = false; toast(`Not saved: ${err.message}`, 'error'); }
+            } }, 'Seen'))))));
+    };
+    try { items = (await api.call('owner_forwards')).items || []; S.forwards = items.length; renderNav(); draw(); }
+    catch (e) { body.replaceChildren(h('p', { class: 'error' }, e.message)); }
+  }
   // "My day": each person's own numbers, thank-yous and stars (js/myday.js). Private: nobody else's numbers.
   function openMyDay() {
     if (!window.DeskMyDay) return toast('My day did not load; reload the page', 'error');
@@ -693,7 +732,7 @@
     const isAdmin = S.me && S.me.role === 'admin';
     if (S.line && c.lines && !c.lines[S.line]) { S.line = ''; store('desk_line', ''); }
     // the sidebar is rebuilt only when something it shows changed (not on every 8 s poll)
-    if (same($('#navMain'), JSON.stringify([c.uncomplete, c.labels, c.lines, S.view, S.line, S.metaVer, isAdmin, S.radarOpen, S.kudosToday]))) return;
+    if (same($('#navMain'), JSON.stringify([c.uncomplete, c.labels, c.lines, S.view, S.line, S.metaVer, isAdmin, S.radarOpen, S.kudosToday, S.forwards || 0]))) return;
     // replaceChildren() prints a null argument as the word "null" (staff saw it under My day), so drop empties
     $('#navMain').replaceChildren(...[...MAIN_VIEWS.map(([key, ic, name, n, hot, title], i) => navItem(key, ic, name, n(), hot && n() > 0, title, String(i + 1))),
       h('button', { class: 'nav-item', title: 'Radar: finished chats of the last 24 hours to look over. V marks one checked, C sends it back to Unresolved.', onclick: openRadar },
@@ -702,7 +741,11 @@
         S.kudosToday ? h('span', { class: 'n thx-n', title: `${S.kudosToday} thank-you${S.kudosToday > 1 ? 's' : ''} from customers today` }, `♥ ${S.kudosToday}`) : null,
         h('kbd', { class: 'nav-key' }, 'M')),
       isAdmin ? h('button', { class: 'nav-item', title: 'Who worked when, what they did, and the quality numbers (only admins see this)',
-        onclick: () => { closeSide(); openTracking(); } }, icon('chart'), h('span', { class: 'lbl' }, 'Team & quality')) : null].filter(Boolean));
+        onclick: () => { closeSide(); openTracking(); } }, icon('chart'), h('span', { class: 'lbl' }, 'Team & quality')) : null,
+      isAdmin ? h('button', { class: 'nav-item', title: 'What every automatic agent does: its rules, exact messages, switches, limits and what it did today (only admins see this)',
+        onclick: openRules }, icon('rules'), h('span', { class: 'lbl' }, 'AI rules')) : null,
+      isAdmin && S.forwards ? h('button', { class: 'nav-item', title: 'Chats the AI answered because nobody replied for over 3 hours', onclick: openForwards },
+        icon('warn'), h('span', { class: 'lbl' }, 'Forwarded by AI'), h('span', { class: 'n hot' }, S.forwards > 99 ? '99+' : S.forwards)) : null].filter(Boolean));
     // labels: BSB lists every custom label as a filter
     const out = S.labels.map((l) => navItem('l' + l.id, h('span', { class: 'dot', style: `background:${l.color}` }), l.name, (c.labels || {})[l.id], false, `Chats labelled ${l.name}`));
     if (!S.labels.length) out.push(h('p', { class: 'hint', style: 'padding:0 10px' }, isAdmin ? 'No labels yet: add some with the ⚙ button.' : 'No labels yet.'));
@@ -787,7 +830,7 @@
   }
   function applyList(b, replace, reset = false) {
     if (b.counts) S.counts = b.counts;
-    if (b.admin) S.adminFlags = b.admin.flags || 0;
+    if (b.admin) { S.adminFlags = b.admin.flags || 0; S.forwards = b.admin.forwards || 0; }
     if (typeof b.radar === 'number') S.radarOpen = b.radar;
     checkVersion();
     if (b.now) S.skew = Date.parse(b.now) - Date.now();
@@ -920,8 +963,10 @@
   function row(c) {
     const on = S.active && S.active.contact === c.contact;
     const sb = c.sys && c.sys.kind === 'sales' ? sysBadge(c.sys) : null;
-    const held = heldBy(c);
-    return h('li', { class: `row${c.unread ? ' unread' : ''}${on ? ' on' : ''}${held ? ' held' : ''}`, dataset: { contact: c.contact } },
+    const warn = aiWarning(c);
+    const held = aiHold(c.sys && c.sys.hold, warn) ? null : heldBy(c);
+    const warnRed = warn && aiSeverity(warn) === 'red';
+    return h('li', { class: `row${c.unread ? ' unread' : ''}${on ? ' on' : ''}${held || warnRed ? ' held' : ''}`, dataset: { contact: c.contact } },
       avatar(c),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-top' }, h('span', { class: `row-name${realName(c.name) || isSocial(c) ? '' : ' num'}`, dir: 'auto' }, displayName(c)),
@@ -934,6 +979,7 @@
           sb, rowDot(c)),
         held ? h('div', { class: 'row-held', title: `${held} sent this chat back. Reply to the customer before completing it again.` },
           icon('warn', 'xs'), h('b', null, `Sent back by ${held}`), c.sys.hold.reason ? h('span', null, c.sys.hold.reason) : null) : null,
+        warn ? h('div', { class: `row-aiwarn${warnRed ? '' : ' grey'}`, role: 'note' }, icon(warnRed ? 'warn' : 'zap', 'xs'), h('b', null, aiWarnText(warn))) : null,
         c.fu_alert || (c.v6 && ((c.v6.alerts || []).length || c.v6.state)) || (c.labels && c.labels.length) || failedCount(c.contact) ? h('div', { class: 'row-chips' },
           failedCount(c.contact) ? h('span', { class: 'fu-chip paid', title: 'A message you wrote here was not sent. Open the chat and press retry.' }, icon('warn', 'xs'), 'Not sent') : null,
           v6Chips(c),
@@ -949,7 +995,35 @@
     ready_to_pay: { cls: 'fu-chip', ic: 'check', text: 'Ready to pay', tip: 'The customer chose a plan or asked how to pay and has no payment details yet.' },
     promise_open: { cls: 'fu-chip', ic: 'clock', text: 'Promise open', tip: 'We promised something ("let me check", "code coming") and have not delivered it.' },
   };
-  function v6Key(c) { return c.v6 ? JSON.stringify([c.v6.state || '', c.v6.remind_at || '', (c.v6.alerts || []).map((a) => a.kind)]) : ''; }
+  function v6Key(c) { return c.v6 ? JSON.stringify([c.v6.state || '', c.v6.remind_at || '', (c.v6.alerts || []).map((a) => a.kind), c.v6.ai_warning ? [c.v6.ai_warning.text, c.v6.ai_warning.at, c.v6.ai_warning.severity || ''] : 0]) : ''; }
+  // v7: the AI follow-up had to send the Whish number because nobody answered a ready-to-pay customer for over 3 hours.
+  // The sentence is the owner's and comes from the server word for word (followup.v6_marks, key ai_warning); the fallback
+  // is the same sentence, for an answer that carries the mark without its text.
+  const AI_WARN_TEXT = 'Answered by AI because you took over 3 hours. Sale almost lost. This chat has been forwarded to owner';
+  const aiWarning = (x) => (x && x.v6 && x.v6.ai_warning && typeof x.v6.ai_warning === 'object' ? x.v6.ai_warning : null);
+  // Colour by `severity` (work/followup/DESK_CONTRACT.md): 'red' = nobody of ours answered the customer's choice: the owner's
+  // sentence, very strong red, the chat is forwarded to the owner. 'grey' = staff did answer, only the number was missing:
+  // a small grey staff note, nothing is forwarded and there is nothing to mark as seen. A mark without severity is red
+  // (the first version of the contract had none); an unknown value is grey, so the red sentence is never shown untrue.
+  const AI_NOTE_TEXT = 'Whish number sent by AI: the customer chose a plan over 3 hours ago and had not received it.';
+  const aiSeverity = (w) => (!w || w.severity == null || w.severity === 'red' ? 'red' : 'grey');
+  const aiWarnText = (w) => (w && typeof w.text === 'string' && w.text.trim() ? w.text.trim() : aiSeverity(w) === 'red' ? AI_WARN_TEXT : AI_NOTE_TEXT);
+  // the hold the engine puts on the same chat repeats the sentence: it is shown once
+  const aiHold = (hold, w) => !!(w && aiSeverity(w) === 'red' && hold && (hold.reason === aiWarnText(w) || hold.kind === 'ai_late_whish'));
+  function aiWarnLine(w, d) {
+    const admin = isAdmin();
+    const bits = [w.at ? `AI message sent ${fmtTime.format(new Date(w.at))}` : null, Number(w.waited_min) ? `customer waited ${dur(Number(w.waited_min) * 60000)}` : null,
+      w.staff ? `last staff: ${w.staff}` : null].filter(Boolean).join(' · ');
+    if (aiSeverity(w) === 'grey') return h('div', { class: 'ai-warn grey', role: 'note' }, icon('zap'),
+      h('div', { class: 'ai-warn-b' }, h('b', null, aiWarnText(w)), bits ? h('span', null, bits) : null));
+    return h('div', { class: 'ai-warn', role: 'alert' }, icon('warn'),
+      h('div', { class: 'ai-warn-b' }, h('b', null, aiWarnText(w)), bits ? h('span', null, bits) : null),
+      admin && w.forward_id != null ? h('button', { class: 'btn sm', type: 'button', title: 'You have seen this: remove the warning for the team', onclick: async (e) => {
+        e.target.disabled = true;
+        try { await api.call('owner_forward_seen', { id: w.forward_id }); S.forwards = Math.max(0, (S.forwards || 0) - 1); renderNav(); if (S.active) { S.active.srvSig = null; pollChat(); } refreshList(); }
+        catch (err) { e.target.disabled = false; toast(`Not saved: ${err.message}`, 'error'); }
+      } }, 'Seen') : null);
+  }
   function v6Marker(x) {
     if (!x || !x.state) return null;
     if (x.state === 'waiting_customer') return h('span', { class: 'sched-chip', title: `Solved as "waiting for the customer"${x.reason ? ': ' + x.reason : ''}. It comes back when they write.` }, icon('clock', 'xs'), 'Waiting');
@@ -1369,7 +1443,7 @@
     const t = d.thread;
     // Rebuilt only when the episode / gate changed, or once a minute for the "x min ago" texts
     // (but not while the product menu is open: rebuilding would close it).
-    const dataKey = JSON.stringify([t, d.gate, S.closers.length]);
+    const dataKey = JSON.stringify([t, d.gate, S.closers.length, aiWarning(d) ? aiWarnText(aiWarning(d)) : 0]);
     if (bar._k === `${dataKey}|${minute()}`) return;
     if (bar._k && bar._k.startsWith(dataKey + '|') && bar.contains(document.activeElement)) return;
     bar._k = `${dataKey}|${minute()}`;
@@ -1419,7 +1493,7 @@
     if (!x) return null;
     return h('div', { class: `holdbar${x.replied ? ' replied' : ''}`, role: 'alert' },
       h('div', { class: 'holdbar-h' }, icon('warn', 'sm'), h('b', null, `${x.by || 'An admin'} sent this chat back`), h('span', { class: 'muted' }, ago(x.at))),
-      x.reason ? h('div', { class: 'holdbar-why' }, x.reason) : null,
+      x.reason && !aiHold(x, aiWarning(S.active && S.active.data)) ? h('div', { class: 'holdbar-why' }, x.reason) : null,
       x.todo ? h('div', null, h('b', null, 'To do: '), x.todo) : null,
       h('div', { class: 'holdbar-f' }, x.replied ? 'You replied since. Solve it once the customer is really sorted.' : 'It cannot be solved again until someone replies to the customer.'));
   }
@@ -2084,6 +2158,7 @@
     if (!ce && d.fu_alert && d.fu_alert.kind) put('fu-alert', JSON.stringify([d.fu_alert.kind, d.fu_alert.at]), () => alertLine(d.fu_alert));
     // desk v6 (live): the open alerts of this chat and its waiting / promised state
     if (!ce && d.v6) {
+      if (aiWarning(d)) put('v6w', JSON.stringify([d.v6.ai_warning, isAdmin()]), () => aiWarnLine(d.v6.ai_warning, d));
       for (const al of d.v6.alerts || []) if (V6_ALERT[al.kind]) put(`v6a:${al.kind}`, JSON.stringify([al.kind, al.since_at, al.reason]), () => v6AlertLine(al));
       if (d.v6.state === 'waiting_customer' || d.v6.state === 'promised') put('v6s', JSON.stringify([d.v6.state, d.v6.remind_at, d.v6.reason]), () => v6StateLine(d.v6));
     }
@@ -2779,10 +2854,13 @@
     return h('div', { class: `${cls}${rx ? ' has-react' : ''}`, dataset: { id: m.id } }, ad, quote, mediaEl, mediaEl ? trNode(m) : null,
       body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), window.DeskWhish ? window.DeskWhish.badge(m) : null, meta(m), out ? aiLate(m.ai) : null, rx);
   }
-  // Lead catcher: why an automatic reply went out (ai = 'late' | 'night', from desk.chat). Only staff see these notes.
+  // Why an automatic reply went out (key ai on a message / send, from desk.chat). Only staff see these notes.
+  //   'late'  = Lead Catcher answered because staff took too long: the red note under the bubble
+  //   'night' = Lead Catcher at night; 'instant' = the automatic "Hello, how can we help you?" (v7, leadcatch.log.why);
+  //             any other value an engine sets later: the small grey "sent by AI" next to the time
   const AI_TIP = 'Staff see this note. The customer does not.';
   const aiLate = (ai) => (ai === 'late' ? h('div', { class: 'ai-note', role: 'note', title: AI_TIP }, 'This message was sent by AI because you took too long to reply to this sales lead') : null);
-  const aiNight = (ai) => (ai === 'night' ? h('span', { class: 'ai-tag', title: AI_TIP }, 'sent by AI') : null);
+  const aiNight = (ai) => (typeof ai === 'string' && ai && ai !== 'late' ? h('span', { class: 'ai-tag', title: AI_TIP }, 'sent by AI') : null);
   function meta(m) {
     const out = m.dir === 'Outgoing';
     const st = out ? ({ Read: '✓✓', Played: '✓✓', Delivered: '✓✓', Sent: '✓', Failed: '⚠ failed' }[m.status] || '') : '';
