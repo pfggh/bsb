@@ -2021,3 +2021,9 @@ body:has(.undo) .toasts { bottom: 116px; }
   .ar-limit dd { max-width: 55%; }
   .ar-msg { max-width: 100%; }
 }
+
+/* fix 2026-12-11: another customer's link warning */
+.lo-warn .sheet-head h3 { color: var(--danger); }
+.lo-warn { border: 2px solid var(--danger); }
+.lo-warn input { font-size: 20px; letter-spacing: .3em; text-align: center; height: 44px; }
+.lo-warn .btn.danger:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }

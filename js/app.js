@@ -3310,7 +3310,10 @@
           if (!o) throw e;
           const who = p.name || p.contact;
           const owner = `${o.name ? o.name + ' · ' : ''}${/^(ig|tt)_/.test(o.owner) ? o.owner : '…' + String(o.owner).slice(-4)}`;
-          if (!confirm(`STOP: this ${o.kind} belongs to another customer (${owner}).\n\nYou are sending it to ${who} (…${p.contact.slice(-4)}).\n\nSend it to ${who} anyway?`)) {
+          // (fix 2026-12-11) was a native confirm() with OK focused: Enter sent the link, and 78 of 81 warnings
+          // in 9 days were clicked through. Now "Don't send" is the default and sending needs the last 4 digits.
+          if (!(await askLinkOwner(o.kind, owner, who, p.contact))) {
+            api.report('link_owner_cancel', `${o.kind} not sent: belongs to another customer`, { contact: p.contact, owner: String(o.owner), request_id: p.request_id });
             throw Object.assign(new Error(`not sent: this ${o.kind} belongs to ${owner}`), { status: 409, quiet: true });
           }
           p.confirmOwner = true;
@@ -3330,6 +3333,34 @@
       else toastOpen(e.quiet ? e.message : `Not sent to ${p.name || p.contact}: ${e.message}`, p.contact);
     }
   }
+  // The "another customer's link" warning. Resolves true only when the staff member types the last 4 digits
+  // of the number they are sending to and presses the red button. Enter / Esc / click outside = not sent.
+  function askLinkOwner(kind, owner, who, contact) {
+    return new Promise((resolve) => {
+      if (!$('#modal').hidden) { resolve(false); return; }   // another dialog is open: never replace it
+      const want = String(contact).replace(/\D/g, '').slice(-4);
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; modalOnClose = null; closeModal(); resolve(v); };
+      const input = h('input', { type: 'text', inputmode: 'numeric', maxlength: '4', autocomplete: 'off', placeholder: want ? '····' : '', 'aria-label': 'Last 4 digits of the number you are sending to' });
+      const go = h('button', { class: 'btn danger', type: 'button', disabled: true }, `Send to ${who} anyway`);
+      const stop = h('button', { class: 'btn primary', type: 'button' }, "Don't send");
+      input.addEventListener('input', () => { go.disabled = !want || input.value.replace(/\D/g, '') !== want; });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(false); } });
+      go.onclick = () => { if (!go.disabled) finish(true); };
+      stop.onclick = () => finish(false);
+      openModal(h('div', { class: 'sheet narrow lo-warn', role: 'alertdialog', 'aria-modal': 'true' },
+        h('div', { class: 'sheet-head' }, h('h3', null, `STOP: wrong customer?`)),
+        h('div', { class: 'sheet-body' },
+          h('p', null, 'This ', h('b', null, kind), ' belongs to ', h('b', null, owner), '.'),
+          h('p', null, 'You are sending it to ', h('b', null, `${who} (…${String(contact).slice(-4)})`), '.'),
+          h('p', { class: 'muted' }, 'Usually this is an old link still on your clipboard. If you really mean to send it, type the last 4 digits of ', h('b', null, who), "'s number:"),
+          input),
+        h('div', { class: 'sheet-foot' }, go, stop)), true);
+      modalOnClose = () => finish(false);
+      setTimeout(() => stop.focus(), 40);
+    });
+  }
+
   // a retry goes to the chat the message was written in, whatever is on screen
   function retry(p) {
     if (!outbox.includes(p) || p.live || p.lost) return;
@@ -3945,6 +3976,7 @@
 
   let modalClosable = true;
   function openModal(content, closable = true) {
+    if (modalOnClose) { const cb = modalOnClose; modalOnClose = null; cb(); }
     modalClosable = closable;
     const m = $('#modal');
     m.replaceChildren(content);
@@ -3961,7 +3993,12 @@
     const f = content.querySelector('input:not([type=radio]),button');
     if (f) setTimeout(() => f.focus(), 30);
   }
-  function closeModal() { $('#modal').hidden = true; $('#modal').replaceChildren(); document.querySelectorAll('.pop').forEach((p) => p.remove()); }
+  let modalOnClose = null;   // set by a dialog that must hear about any close (askLinkOwner)
+  function closeModal() {
+    const cb = modalOnClose; modalOnClose = null;
+    $('#modal').hidden = true; $('#modal').replaceChildren(); document.querySelectorAll('.pop').forEach((p) => p.remove());
+    if (cb) cb();
+  }
 
   // ------------------------------------------------------------------ wiring
 
