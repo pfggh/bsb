@@ -503,6 +503,7 @@
     bindUi();
     loadOutbox();
     api.listen(onAnswer);
+    DeskPush.listen(onPush, onPushLive);
     // the voice recorder's scripts, ahead of the first mic click
     setTimeout(() => { if (window.DeskVoice && window.DeskVoice.support().engines.includes('wasm')) window.DeskVoice.preload().catch(() => {}); }, 3000);
     try {
@@ -868,7 +869,7 @@
   // poll = a timer refresh: it sends the signature of the list it has, and the server answers
   // "unchanged" (counts only) when the list is the same. Anything the user did asks for the
   // full list (no signature), so it never waits for the next change to show.
-  let listBusy = false, listAgain = null;
+  let listBusy = false, listAgain = null, listAt = 0, againTimer = null;
   async function refreshList(reset = false, poll = false) {
     if (listBusy && !reset) { listAgain = listAgain === false ? false : poll; return; }
     const seq = ++S.listSeq;
@@ -879,14 +880,25 @@
     // (no signature either when our order was held for the user and could now go back to the server's)
     const thaw = S.listFrozen && !S.active && !listBusyUser();
     const sentSig = poll && !reset && !thaw && S.listSig && S.listSig.limit === limit ? S.listSig.sig : null;
+    listAt = Date.now();
+    clearTimeout(againTimer);
     try {
-      const args = listArgs({ limit, ...(sentSig ? { sig: sentSig } : {}) });
+      const args = listArgs({ limit });
+      // st / cst = the server's stamps of the list and the numbers we show: it checks whether anything changed since,
+      // and only then reads them again. A stamp counts only for the very same question (view, line, search, size).
+      const key = JSON.stringify(args);
+      Object.assign(args, { feed: 1 }, sentSig ? { sig: sentSig } : {}, sentSig && S.listSig.key === key && S.listSig.st ? { st: S.listSig.st } : {},
+        S.countsSt && S.counts ? { cst: S.countsSt } : {});
       const b = await api.call('inbox', args);
+      if (b.push !== undefined) DeskPush.configure(b.push);
+      if (b.cst) S.countsSt = b.cst;
       if (seq !== S.listSeq) return;
+      // a message is still on its way into the list (or the numbers are from just before a change): ask once more
+      if (b.again > 0) againTimer = setTimeout(() => refreshList(false, true), Math.min(Math.max(b.again, 500), 10000));
       b._limit = limit;
       S.listQ = args.q;   // the search the rows on screen belong to (Enter in the search box waits for it)
       const same = !!(b.unchanged && sentSig && b.chats == null);
-      S.listSig = b.sig ? { sig: b.sig, limit } : null;
+      S.listSig = b.sig ? { sig: b.sig, limit, key, st: b.st || null } : null;
       applyList(b, !same, reset);
       if (S.active && S.active.data) {
         const row = S.chats.find((x) => x.contact === S.active.contact);
@@ -918,8 +930,24 @@
   let listTimer = null;
   function loopList() {
     clearTimeout(listTimer);
-    listTimer = setTimeout(async () => { await refreshList(false, true); loopList(); }, document.hidden ? C.pollHiddenMs : C.pollMs);
+    listTimer = setTimeout(async () => { await refreshList(false, true); loopList(); }, document.hidden ? C.pollHiddenMs : DeskPush.live() ? C.pollPushMs : C.pollMs);
   }
+  // ---- live push (js/push.js): the server says what changed, the page asks for it at once. Bursts are folded: the first
+  // change is fetched immediately, the next ones at most every `gap` ms. A hidden tab keeps to its own slow turns.
+  const queued = { list: null, chat: null };
+  function soon(what, last, gap, run) {
+    if (queued[what]) return;
+    const go = () => { queued[what] = null; if (!document.hidden) run(); };
+    const wait = last + gap - Date.now();
+    if (wait <= 0) go(); else queued[what] = setTimeout(go, wait);
+  }
+  function onPush(p) {
+    if (document.hidden) return;
+    if (p.l) soon('list', listAt, 3000, () => refreshList(false, true));
+    else if (p.h) soon('list', listAt, 5000, () => refreshList(false, true));
+    if (S.active && S.active.pushKey && Array.isArray(p.c) && p.c.includes(S.active.pushKey)) soon('chat', chatAt, 1500, () => pollChat());
+  }
+  function onPushLive() { if (!document.hidden) { soon('list', listAt, 1000, () => refreshList(false, true)); if (S.active) soon('chat', chatAt, 1000, () => pollChat()); } loopList(); }
 
   function preview(c) {
     const out = c.last_dir === 'Outgoing';
@@ -1213,7 +1241,7 @@
     // A chat seen (or prefetched) in the last minute shows at once; the poll below refreshes it.
     const hit = chatCache.get(contact);
     if (hit && Date.now() - hit.at < (hit.hist && hit.hist.extended ? 15 * 60000 : 60000)) {
-      a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.loaded = hit.d.messages.length;
+      a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.pushKey = hit.srvSig && hit.srvSig.pushKey; a.loaded = hit.d.messages.length;
       if (hit.hist) { a.hist.hits = hit.hist.hits; a.hist.extended = hit.hist.extended; }
       renderChat(true);
     }
@@ -1242,7 +1270,7 @@
     const hit = chatCache.get(contact);
     if (prefetching.has(contact) || (hit && (Date.now() - hit.at < 30000 || (hit.hist && hit.hist.extended))) || document.hidden) return;
     prefetching.add(contact);
-    try { const d = await api.call('chat', { contact, limit: 80 }); if (!d.unchanged && d.conv && Array.isArray(d.messages)) cachePut(contact, d, sig(d), d.sig ? { sig: d.sig, limit: 80 } : null); } catch (e) { /* only a head start */ }
+    try { const d = await api.call('chat', { contact, limit: 80 }); const { st, push_k: pushKey } = d; delete d.st; delete d.push_k; if (!d.unchanged && d.conv && Array.isArray(d.messages)) cachePut(contact, d, sig(d), d.sig ? { sig: d.sig, limit: 80, st, pushKey } : null); } catch (e) { /* only a head start */ }
     finally { prefetching.delete(contact); }
   }
   function showChatPane() { $('#app').classList.add('chat-open'); }
@@ -1283,7 +1311,14 @@
   let chatTimer = null;
   function loopChat() {
     clearTimeout(chatTimer);
-    chatTimer = setTimeout(async () => { if (S.active && !document.hidden) await pollChat(); loopChat(); }, C.threadPollMs);
+    chatTimer = setTimeout(async () => { if (S.active && !document.hidden && chatDue()) await pollChat(); loopChat(); }, C.threadPollMs);
+  }
+  // With the push connected a chat is asked for when it changes. It still gets its own turn every 4 s while somebody types
+  // here or a colleague has the same chat open ("… is replying" must come and go as fast as before), else every 30 s.
+  let chatAt = 0, typedHereAt = 0;
+  function chatDue() {
+    if (api.isTyping()) typedHereAt = Date.now();
+    return !DeskPush.live() || !S.active.data || !S.active.srvSig || Date.now() - typedHereAt < 10000 || S.here.has(S.active.contact) || Date.now() - chatAt >= C.threadPushMs - 2000;
   }
   // Signature of a chat payload without the media links: signed links change on every request,
   // which must not count as "the chat changed".
@@ -1294,21 +1329,25 @@
     const a = S.active;
     if (!a || a.busy) return; // busy is per chat: a slow poll of the previous chat never blocks the next one
     a.busy = true;
+    chatAt = Date.now();
     try {
       // The poll refreshes only the newest messages; older ones loaded by scrolling up stay (see mergeWindow).
       // (Asking for everything loaded used to cut the chat back to the server's 300 maximum every 4 s.)
       const limit = a.hist.extended ? POLL_WINDOW : Math.min(300, Math.max(80, a.loaded || 0));
       // the server's signature of what we show: it answers {unchanged} when nothing changed
       const sent = a.data && a.srvSig && a.srvSig.limit === limit ? a.srvSig.sig : null;
-      const d = await api.call('chat', { contact: a.contact, limit, ...(sent ? { sig: sent } : {}) });
+      const d = await api.call('chat', { contact: a.contact, limit, ...(sent ? { sig: sent, ...(a.srvSig.st ? { st: a.srvSig.st } : {}) } : {}) });
+      const { st, push_k: pushKey } = d;   // the server's stamp and the push's name of this chat: not part of its content
+      delete d.st; delete d.push_k;
       if (S.active !== a) return;
+      if (pushKey) a.pushKey = pushKey;
       if (d.now) S.skew = Date.parse(d.now) - Date.now();
       if (d.unchanged) {
-        if (sent && a.data) { const hit = chatCache.get(a.contact); if (hit) hit.at = Date.now(); return; }
+        if (sent && a.data) { if (st && a.srvSig && a.srvSig.sig === d.sig) a.srvSig = { ...a.srvSig, st }; const hit = chatCache.get(a.contact); if (hit) hit.at = Date.now(); return; }
         a.srvSig = null; return; // unexpected: ask for the full chat next time
       }
       if (!d || !d.conv || !Array.isArray(d.messages)) { a.srvSig = null; return; }
-      a.srvSig = d.sig ? { sig: d.sig, limit } : null;
+      a.srvSig = d.sig ? { sig: d.sig, limit, st, pushKey } : null;
       const s = sig(d);
       const prev = a.data;
       const changed = !prev || s !== a.sig;
@@ -1332,6 +1371,7 @@
         if (newIn && !document.hidden) markRead(a.contact);
       } else noteMedia(d);
     } catch (e) {
+      chatAt = 0;   // ask again at the next 4 s turn
       if (e.status === 404 && first) { toast('Chat not found', 'error'); closeChat(); }
     } finally { a.busy = false; }
   }
