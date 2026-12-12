@@ -2892,15 +2892,13 @@
       : null;
     const rx = reacts && reacts.length ? h('div', { class: 'reacts', title: reacts.map((r) => `${r.out ? 'You' : 'Customer'} ${r.emoji}`).join(', ') }, reacts.map((r) => r.emoji).join('')) : null;
     return h('div', { class: `${cls}${rx ? ' has-react' : ''}`, dataset: { id: m.id } }, ad, quote, mediaEl, mediaEl ? trNode(m) : null,
-      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), window.DeskWhish ? window.DeskWhish.badge(m) : null, meta(m), out ? aiLate(m.ai) : null, rx);
+      body || (!mediaEl ? h('em', { class: 'muted' }, media || 'message') : null), window.DeskWhish ? window.DeskWhish.badge(m) : null, meta(m), rx);
   }
-  // Why an automatic reply went out (key ai on a message / send, from desk.chat). Only staff see these notes.
-  //   'late'  = Lead Catcher answered because staff took too long: the red note under the bubble
-  //   'night' = Lead Catcher at night; 'instant' = the automatic "Hello, how can we help you?" (v7, leadcatch.log.why);
-  //             any other value an engine sets later: the small grey "sent by AI" next to the time
+  // Why an automatic reply went out (key ai on a message / send, from desk.chat: leadcatch.log.why 'late' | 'night' | 'instant' |
+  // 'unattended', or any value an engine sets later). Staff see the small grey "sent by AI" next to the time; the customer does
+  // not. v8 (owner 2026-12-12): the red "sent by AI because you took too long to reply" note under a late reply is gone.
   const AI_TIP = 'Staff see this note. The customer does not.';
-  const aiLate = (ai) => (ai === 'late' ? h('div', { class: 'ai-note', role: 'note', title: AI_TIP }, 'This message was sent by AI because you took too long to reply to this sales lead') : null);
-  const aiNight = (ai) => (typeof ai === 'string' && ai && ai !== 'late' ? h('span', { class: 'ai-tag', title: AI_TIP }, 'sent by AI') : null);
+  const aiNight = (ai) => (typeof ai === 'string' && ai ? h('span', { class: 'ai-tag', title: AI_TIP }, 'sent by AI') : null);
   function meta(m) {
     const out = m.dir === 'Outgoing';
     const st = out ? ({ Read: '✓✓', Played: '✓✓', Delivered: '✓✓', Sent: '✓', Failed: '⚠ failed' }[m.status] || '') : '';
@@ -2924,7 +2922,7 @@
     }) : null;
     return h('div', { class: `msg out pending${failed ? ' failed' : ''}${first ? ' first' : ''}` }, mediaEl, s.body ? richText(s.body) : null,
       h('span', { class: 'meta' }, h('span', { class: 'by' }, s.actor), aiNight(s.ai), fmtTime.format(new Date(s.at)),
-        failed ? h('span', { class: 'bad' }, ` not sent: ${s.error || 'error'}`) : s.status === 'sending' ? ' sending…' : h('span', { class: 'st', title: 'Sent; waiting for BSB to confirm' }, '✓')), aiLate(s.ai));
+        failed ? h('span', { class: 'bad' }, ` not sent: ${s.error || 'error'}`) : s.status === 'sending' ? ' sending…' : h('span', { class: 'st', title: 'Sent; waiting for BSB to confirm' }, '✓')));
   }
   function pendingBubble(p, first) {
     const file = p.media && !p.preview ? h('span', { class: 'doc' }, icon('file', 'sm'), p.media.kind === 'voice' ? 'Voice note' : p.media.filename || 'file') : null;
