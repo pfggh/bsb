@@ -175,7 +175,10 @@
     st.liveBusy = true;
     try { st.live = await U.api.call('team_live'); st.liveError = ''; } catch (e) { st.liveError = e.message || 'Could not load'; }
     st.liveBusy = false;
-    if (root && st.tab === 'live') draw();
+    // The Quality tab shows the renewals sheet from the same answer: redraw it only when the sheet numbers moved.
+    const rev = (st.live && st.live.sheet && st.live.sheet.rev) || '', moved = rev !== st.sheetRev;
+    st.sheetRev = rev;
+    if (root && (st.tab === 'live' || (st.tab === 'quality' && moved))) draw();
   }
   function liveState(p) {
     const n = U.now();
@@ -367,6 +370,53 @@
         h('span', { class: 'tm-hbar-n' }, label), h('span', { class: 'tm-hbar-t' }, h('i', { style: `width:${Math.max(v ? 1.5 : 0, (Number(v || 0) / max) * 100)}%` })), h('span', { class: 'tm-hbar-v' }, num(v))))),
       h('p', { class: 'tm-foot' }, delta(share(f.bought, f.priced), share(pf.bought, pf.priced), { kind: 'pts', scale: 100 })));
   }
+  // ---------------------------------------------------------------- renewal calls (Google Sheet)
+  // st.live.sheet = the "list" and "calling" tabs of the renewals Google Sheet, copied into the database every minute by
+  // the cron job sheet_watch (~/Projects/sheet_watch). An "update" is a cell that changed between two copies.
+  function sheetSection() {
+    const s = st.live && st.live.sheet;
+    if (!s || !s.list || !s.calling || !(s.list.total || s.calling.total)) return null;
+    const L = s.list.by || {}, C = s.calling.by || {}, T = s.today || {};
+    const n = (o, ...keys) => keys.reduce((sum, k) => sum + Number(o[k] || 0), 0);
+    const base = Number(s.list.total || 0) - n(L, 'reseller');
+    const open = n(L, 'todo', 'expired'), renewed = n(L, 'renewed'), removed = n(L, 'removed');
+    const stale = !!s.error || !s.ok_at || U.now() - Date.parse(s.ok_at) > 5 * 60000;
+    const when = (t) => (fDay.format(new Date(t)) === today() ? fTime.format(new Date(t)) : fDateTime.format(new Date(t)));
+    const bars = (rows, total) => { const max = Math.max(1, ...rows.map((r) => r[1]));
+      return h('div', { class: 'tm-hbars' }, rows.filter((r) => r[1] || !r[3]).map(([label, v, bad]) => h('div', { class: 'tm-hbar wide', dataset: { tip: `${label}\n${num(v)} of ${num(total)} (${pct(v, total)})` } },
+        h('span', { class: 'tm-hbar-n' }, label), h('span', { class: 'tm-hbar-t' }, h('i', { class: bad ? 'bad' : '', style: `width:${Math.max(v ? 1.5 : 0, (v / max) * 100)}%` })), h('span', { class: 'tm-hbar-v' }, num(v))))); };
+    const line = (c) => {
+      const who = c.phone ? '+' + c.phone : c.email || 'A row';
+      let text, cls = '';
+      if (c.field === 'status') { text = `${c.old || 'blank'} → ${c.new || 'blank'}`; cls = /^\s*renew/i.test(c.new || '') ? 'good' : /^\s*remov/i.test(c.new || '') ? 'bad' : ''; }
+      else if (c.field === 'messaged') text = c.new === 'yes' ? 'ticked as messaged' : 'messaged tick removed';
+      else if (c.field === 'added') text = `added to the sheet${c.new ? ` (${c.new})` : ''}`;
+      else if (c.field === 'deleted') text = 'deleted from the sheet';
+      else text = c.new ? `note: ${c.new}` : 'note cleared';
+      return h('li', { class: `tm-feed-i ${cls}` }, h('time', null, when(c.at)), h('span', null, h('b', null, who), ' ', text, h('span', { class: 'muted' }, ` · ${c.tab}`)));
+    };
+    const days = (s.days || []).filter((x) => x.changes);
+    return h('section', { class: 'tm-sec' },
+      h('div', { class: 'tm-sec-h' }, h('div', null, h('h3', null, 'Renewal calls'),
+        h('p', { class: 'muted' }, `From the Google Sheet (tabs “list” and “calling”), read every minute.${s.ok_at ? ` Last read ${when(s.ok_at)}.` : ''}${s.last_at ? ` Last change ${when(s.last_at)}.` : ''}`))),
+      stale ? h('p', { class: 'tm-note warn' }, `The sheet could not be read${s.ok_at ? ` since ${when(s.ok_at)}` : ''}${s.error ? ` (${s.error})` : ''}. The numbers below are from the last good read.`) : null,
+      h('div', { class: 'tm-tiles' },
+        qTile('Worked so far', pct(base - open, base), h('span', { class: 'tm-tile-s' }, `${num(base - open)} of ${num(base)} customers`), 'Customers in the list tab whose status is no longer N/A or newly expired. Resellers are left out.'),
+        qTile('Renewed', num(renewed), h('span', { class: 'tm-tile-s' }, renewed + removed ? `${pct(renewed, renewed + removed)} of those decided` : 'none decided yet'), 'Status Renewed in the list tab. Decided = renewed or removed.'),
+        qTile('Removed', num(removed), h('span', { class: 'tm-tile-s' }, 'deleted and notified'), 'Status removed in the list tab.'),
+        qTile('Still calling', num(n(L, 'calling', 'call1', 'call2', 'call3')), h('span', { class: 'tm-tile-s' }, 'no answer yet'), 'Status Calling (unanswered msg) in the list tab.'),
+        qTile('Not started', num(open), h('span', { class: 'tm-tile-s' }, n(L, 'expired') ? `${num(n(L, 'expired'))} newly expired` : 'status N/A'), 'Status N/A or newly expired in the list tab.'),
+        qTile('Updates today', num(T.changes), h('span', { class: 'tm-tile-s' }, `${num(T.renewed)} renewed · ${num(T.removed)} removed · ${num(T.calls)} calls`), `Cells changed in the two tabs today, on ${plural(s.today_customers, 'customer')}. ${num(s.hour)} in the last hour.${s.since ? `\nCounted since ${when(s.since)}.` : ''}`)),
+      h('div', { class: 'tm-charts' },
+        h('div', { class: 'tm-card' }, h('div', { class: 'tm-card-h' }, h('b', null, 'List tab'), h('span', { class: 'muted' }, `${num(s.list.total)} rows · ${num(s.list.messaged)} ticked`)),
+          bars([['Renewed', renewed], ['Removed', removed, true], ['Calling', n(L, 'calling', 'call1', 'call2', 'call3')], ['Newly expired', n(L, 'expired')], ['Not started', n(L, 'todo')], ['Reseller', n(L, 'reseller')], ['Other', n(L, 'other'), false, true]], s.list.total)),
+        h('div', { class: 'tm-card' }, h('div', { class: 'tm-card-h' }, h('b', null, 'Calling tab'), h('span', { class: 'muted' }, `${num(s.calling.total)} numbers · ${num(s.calling.messaged)} messaged`)),
+          bars([['Call 1', n(C, 'call1')], ['Call 2', n(C, 'call2')], ['Call 3', n(C, 'call3')], ['Renewed', n(C, 'renewed')], ['Removed', n(C, 'removed'), true], ['Not started', n(C, 'todo', 'expired')], ['Other', n(C, 'other', 'calling', 'reseller'), false, true]], s.calling.total)),
+        h('div', { class: 'tm-card' }, h('div', { class: 'tm-card-h' }, h('b', null, 'Latest changes'), h('span', { class: 'muted' }, 'newest first')),
+          (s.recent || []).length ? h('ul', { class: 'tm-feed log' }, s.recent.map(line)) : h('p', { class: 'muted' }, `Nothing changed in the sheet yet${s.since ? ` since ${when(s.since)}` : ''}.`)),
+        days.length > 1 ? h('div', { class: 'tm-card' }, h('div', { class: 'tm-card-h' }, h('b', null, 'Updates per day'), h('span', { class: 'muted' }, 'last 14 days')),
+          columns(s.days, { unit: 'n', label: 'Sheet updates per day', value: (x) => x.changes, tip: (x) => `${dayName(x.day)}\n${x.changes} updates\n${x.renewed} renewed · ${x.removed} removed · ${x.calls} calls` })) : null));
+  }
   function qualityTab(d) {
     const q = st.q;
     if (st.qKey !== `${st.from}|${st.to}` && !st.qBusy) { loadQuality(true); }
@@ -380,6 +430,7 @@
     return [
       st.qError ? h('p', { class: 'tm-note warn' }, `Could not refresh (${st.qError}). Showing the last numbers.`) : null,
       q.to >= today() ? attention(q) : null,
+      sheetSection(),
       h('div', { class: 'tm-scores' }, scoreCard('Customer support', 'support', q), scoreCard('Sales', 'sales', q)),
 
       h('section', { class: 'tm-sec' }, h('div', { class: 'tm-sec-h' }, h('div', null, h('h3', null, 'Customer support'), h('p', { class: 'muted' }, 'Answer time = from a customer’s message to the next message a person on our side sent (automatic greetings and follow-ups do not count).'))),
