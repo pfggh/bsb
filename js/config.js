@@ -24,6 +24,10 @@
     pollMs: 8000,
     pollHiddenMs: 30000,
     threadPollMs: 4000,
+    // while the live push is connected (js/push.js) the page is told about changes; these turns only keep "who is here",
+    // the activity minutes and a safety check going
+    pollPushMs: 12000,
+    threadPushMs: 30000,
     undoMs: 5000,
   });
 })();
