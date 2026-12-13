@@ -6,7 +6,7 @@
   'use strict';
   const BEAT_MS = 20000, DEAD_MS = 45000, RETRY_MS = [1000, 2000, 5000, 10000, 30000];
   let cfg = null, ws = null, ref = 0, joinRef = '', joined = false, okAt = 0, tries = 0, retryTimer = null, beatTimer = null;
-  let onChange = null, onLive = null;
+  let onChange = null, onLive = null, onTalk = null;
 
   const live = () => joined && Date.now() - okAt < DEAD_MS;
   function send(topic, event, payload) {
@@ -48,6 +48,8 @@
         if (onLive) onLive();   // anything that happened while we were not connected
       } else if (m.event === 'broadcast' && m.payload && m.payload.event === 'change') {
         if (onChange) { try { onChange(m.payload.payload || {}); } catch (x) { /* a listener never breaks the connection */ } }
+      } else if (m.event === 'broadcast' && m.payload && m.payload.event === 'talk') {   // the owner started or stopped talking (js/talk.js)
+        if (onTalk) { try { onTalk(m.payload.payload || {}); } catch (x) { /* a listener never breaks the connection */ } }
       } else if (m.event === 'phx_error' || m.event === 'phx_close') retry();
     };
     sock.onclose = sock.onerror = () => retry();
@@ -73,5 +75,5 @@
   }
   window.addEventListener('online', wake);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
-  window.DeskPush = { configure, live, listen(change, connected) { onChange = change; onLive = connected; } };
+  window.DeskPush = { configure, live, listen(change, connected) { onChange = change; onLive = connected; }, onTalk(fn) { onTalk = fn; } };
 })();

@@ -482,6 +482,7 @@
   }
   // Every answer passes here (see js/api.js). Fields an older server does not send are simply skipped.
   function onAnswer(op, d) {
+    if (window.DeskTalk && (op === 'boot' || op === 'inbox')) window.DeskTalk.answer(op, d);   // is the owner talking to the team? (js/talk.js)
     if (op !== 'boot' && op !== 'inbox' && op !== 'chat') return;
     if (Array.isArray(d.here)) { serverNew = true; setHere(d.here); }
     if (op === 'chat' && Array.isArray(d.messages) && d.messages.some((m) => m && m.transcript !== undefined)) serverNew = true;
