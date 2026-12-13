@@ -265,7 +265,7 @@
             el('button', { class: 'btn sm primary', id: 'talkStart', disabled: busy, onclick: start }, icon('mic'), busy ? 'Starting…' : 'Start talking'),
             el('button', { class: 'btn sm', id: 'talkClose', disabled: busy, onclick: () => { T.mode = 'off'; drawBox(); } }, 'Close')));
       }
-      box.replaceChildren(...kids);
+      box.replaceChildren(...kids.filter(Boolean));
     }
     if (live) {
       const t = box.querySelector('#talkTime'), lv = box.querySelector('#talkLevel');
