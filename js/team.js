@@ -552,6 +552,9 @@
       h('div', { class: 'tm-head-1' },
         h('button', { class: 'btn sm', onclick: close }, U.icon('back', 'sm'), 'Back to chats', h('kbd', null, 'Esc')),
         h('h2', null, 'Team & quality'),
+        // only for who the server allows (the owner): speak to every open desk through the microphone (js/talk.js)
+        window.DeskTalk && window.DeskTalk.can() ? h('button', { class: `btn sm talk-open${window.DeskTalk.live() ? ' live' : ''}`, id: 'talkOpen', title: 'Speak to everyone who has the desk open, live through your microphone', onclick: () => window.DeskTalk.open() },
+          U.icon('mic', 'sm'), window.DeskTalk.live() ? 'You are live' : 'Talk to team') : null,
         st.tab === 'live' ? h('span', { class: 'tm-livedot' }, h('i'), 'Live · updates every 10 seconds') : h('div', { class: 'tm-range', role: 'group', 'aria-label': 'Period' },
           PRESETS.map(([k, l]) => h('button', { class: `tm-tab${st.preset === k ? ' on' : ''}`, onclick: () => { setPreset(k); st.logMore = false; load(); } }, l)),
           h('span', { class: 'tm-dates' }, from, h('span', { class: 'muted' }, 'to'), to)),
