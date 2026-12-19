@@ -94,6 +94,7 @@
     day: '<path d="M12 3v4M5.2 8.2l2 2M18.8 8.2l-2 2M2 18h20M6.5 18a5.5 5.5 0 0 1 11 0M9 22h6"/>',
     radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.4 5.6"/><circle cx="12" cy="12" r="1"/>',
     rules: '<path d="M10 6h11M10 12h11M10 18h11"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/>',
+    leads: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
   };
   function icon(name, cls = '') {
     const span = document.createElement('span');
@@ -472,6 +473,7 @@
       el.remove();
       if (window.DeskMyDay) window.DeskMyDay.close();
       if (window.DeskTeam) window.DeskTeam.close();
+      if (window.DeskLeads) window.DeskLeads.close();
       if (x.contact) openChat(String(x.contact));
     } },
       h('span', { class: 'thx-q', dir: 'auto' }, text ? `“${text.length > 140 ? text.slice(0, 139) + '…' : text}”` : 'Thank you'),
@@ -655,6 +657,13 @@
     closeSide();
     window.DeskRules.open({ h, icon, toast, api, now, TZ, me: S.me });
   }
+  // Leads & ads: where leads come from, what a buyer costs per channel and ad, who is waiting (js/leads.js). Admins only.
+  function openLeads() {
+    if (!S.me || S.me.role !== 'admin') return;
+    if (!window.DeskLeads) return toast('The Leads & ads page did not load; reload the page', 'error');
+    closeSide();
+    try { window.DeskLeads.open({ h, icon, toast, api, now, openChat, TZ, me: S.me }); } catch (e) { toast('Leads & ads could not open; reload the page', 'error'); }
+  }
   // Chats the AI follow-up answered because staff took over 3 hours: the owner's list (admins only).
   async function openForwards() {
     if (!S.me || S.me.role !== 'admin') return;
@@ -746,6 +755,8 @@
         onclick: () => { closeSide(); openTracking(); } }, icon('chart'), h('span', { class: 'lbl' }, 'Team & quality')) : null,
       isAdmin ? h('button', { class: 'nav-item', title: 'What every automatic agent does: its rules, exact messages, switches, limits and what it did today (only admins see this)',
         onclick: openRules }, icon('rules'), h('span', { class: 'lbl' }, 'AI rules')) : null,
+      isAdmin ? h('button', { class: 'nav-item', title: 'Leads & ads: what ads cost, which bring buyers, who is waiting (only admins see this)',
+        onclick: openLeads }, icon('leads'), h('span', { class: 'lbl' }, 'Leads & ads')) : null,
       isAdmin && S.forwards ? h('button', { class: 'nav-item', title: 'Chats the AI answered because nobody replied for over 3 hours', onclick: openForwards },
         icon('warn'), h('span', { class: 'lbl' }, 'Forwarded by AI'), h('span', { class: 'n hot' }, S.forwards > 99 ? '99+' : S.forwards)) : null].filter(Boolean));
     // labels: BSB lists every custom label as a filter
@@ -906,7 +917,7 @@
         if (row && row.last_at !== S.active.data.conv.last_at) pollChat();
       }
     } catch (e) {
-      if (e.status === 401) { api.signOut(); return showLogin('Your access was revoked or expired'); }
+      if (e.status === 401) { if (window.DeskLeads) window.DeskLeads.close(); api.signOut(); return showLogin('Your access was revoked or expired'); }
       if (seq === S.listSeq) $('#viewCount').title = `offline: ${e.message}`;
     } finally {
       if (seq === S.listSeq) {
