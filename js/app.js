@@ -122,7 +122,16 @@
   }
   const minute = () => Math.floor(now() / 60000);
 
+  // (formatting dates is the slowest part of drawing the list: each answer is kept for its minute)
+  let timeMemo = new Map(), timeMin = 0;
   function listTime(ts) {
+    const m = minute();
+    if (m !== timeMin) { timeMin = m; timeMemo = new Map(); }
+    let v = timeMemo.get(ts);
+    if (v === undefined) timeMemo.set(ts, v = listTimeNow(ts));
+    return v;
+  }
+  function listTimeNow(ts) {
     if (!ts) return '';
     const d = new Date(ts);
     const k = dayKey(d), t = todayKeys();
@@ -216,20 +225,29 @@
       size === 'sm' ? null : h('span', { class: `ch ${isTt(c) ? 'tt' : isIg(c) ? 'ig' : 'wa'}`, title: isTt(c) ? 'TikTok' : isIg(c) ? 'Instagram' : 'WhatsApp' }, icon(isTt(c) ? 'tt' : isIg(c) ? 'ig' : 'phone')));
   }
 
+  // Small pills over the bottom of the chat list: one line, at most three, the same words never twice, a click removes one.
+  function toastShow(el, ms) {
+    const box = $('#toasts');
+    for (const x of [...box.children]) if (x._key && x._key === el._key) x.remove();
+    const plain = [...box.children].filter((x) => !x.classList.contains('toast-open') && !x.classList.contains('thanks'));
+    while (plain.length > 2) plain.shift().remove();
+    box.append(el);
+    setTimeout(() => el.classList.add('out'), ms);
+    setTimeout(() => el.remove(), ms + 250);
+  }
   function toast(msg, kind = '') {
-    const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, msg);
-    $('#toasts').append(el);
-    setTimeout(() => el.classList.add('out'), kind === 'error' ? 6000 : 2600);
-    setTimeout(() => el.remove(), kind === 'error' ? 6400 : 3000);
+    const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status', title: msg, onclick: () => el.remove() }, msg);
+    el._key = `${kind}|${msg}`;
+    toastShow(el, kind === 'error' ? 6000 : 1800);
   }
   // A message about ANOTHER chat with an "Open" button. The desk never switches chats by itself: that sent
   // replies typed for one customer into another customer's chat (2026-11-29, ChatGPT link to the wrong person).
   function toastOpen(msg, contact) {
     const el = h('div', { class: 'toast error toast-open', role: 'alert' }, h('span', null, msg),
-      h('button', { class: 'btn sm', type: 'button', onclick: () => { el.remove(); openChat(contact); scrollRowIntoView(contact); } }, 'Open chat'));
-    $('#toasts').append(el);
-    setTimeout(() => el.classList.add('out'), 12000);
-    setTimeout(() => el.remove(), 12400);
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { el.remove(); openChat(contact); scrollRowIntoView(contact); } }, 'Open'));
+    el.title = msg;
+    el._key = `open|${contact}|${msg}`;
+    toastShow(el, 12000);
   }
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16)));
   function store(key, val) {
@@ -505,6 +523,7 @@
     $('#app').hidden = false;
     bindUi();
     loadOutbox();
+    S.listLoading = true; renderList();
     api.listen(onAnswer);
     DeskPush.listen(onPush, onPushLive);
     // the voice recorder's scripts, ahead of the first mic click
@@ -532,6 +551,7 @@
       if (e.status === 401) { api.signOut(); return showLogin(e.message); }
       toast(`Could not load: ${e.message}`, 'error');
     }
+    if (S.listLoading && !S.chats.length && !S.listErr) { S.listErr = S.me ? null : 'no connection'; renderList(); }
     outboxNotice();
     const m = location.hash.match(/^#c=([0-9a-z_]+)$/i);
     if (m) openChat(m[1]);
@@ -778,24 +798,25 @@
     $('#manageBtn').hidden = !isAdmin;
   }
   function closeSide() { $('#app').classList.remove('side-open'); $('#scrim').hidden = true; }
-  function setView(key) {
-    S.view = key;
-    store('desk_view3', key);
+  // The rows of the lists seen in the last 5 minutes: going back to one shows it at once, the server's answer follows.
+  const listCache = new Map();
+  const listKey = () => `${S.view}|${S.line}|${S.sortOld ? 1 : 0}`;
+  function switchList(change) {
+    if (!S.q && S.chats.length && !S.listLoading) listCache.set(listKey(), { at: Date.now(), chats: S.chats, more: S.more });
+    change();
     closeSide();
     renderNav();
-    S.chats = [];
+    const hit = S.q ? null : listCache.get(listKey());
+    const ok = hit && Date.now() - hit.at < 5 * 60000;
+    S.chats = ok ? hit.chats.filter((x) => !hiding.has(x.contact)) : [];
+    S.more = ok ? hit.more : false;
+    S.listLoading = !S.chats.length;
+    $('#list').scrollTop = 0;
     renderList();
     refreshList(true);
   }
-  function setLine(line) {
-    S.line = line;
-    store('desk_line', line);
-    closeSide();
-    renderNav();
-    S.chats = [];
-    renderList();
-    refreshList(true);
-  }
+  function setView(key) { switchList(() => { if (S.q) { S.q = ''; $('#search').value = ''; } S.view = key; store('desk_view3', key); }); }
+  function setLine(line) { switchList(() => { S.line = line; store('desk_line', line); }); }
   async function renameLine(line) {
     const name = prompt(`Name for ${lineName(line)} (empty = default name):`, (S.channelNames || {})[line] || '');
     if (name === null) return;
@@ -842,6 +863,7 @@
     return out;
   }
   function applyList(b, replace, reset = false) {
+    S.listLoading = false; S.listErr = null;
     if (b.counts) S.counts = b.counts;
     if (b.admin) { S.adminFlags = b.admin.flags || 0; S.forwards = b.admin.forwards || 0; }
     if (typeof b.radar === 'number') S.radarOpen = b.radar;
@@ -849,6 +871,7 @@
     if (b.now) S.skew = Date.parse(b.now) - Date.now();
     // a chat being completed (undo bar showing) is already gone from the list
     const rows = (b.chats || []).filter((x) => !hiding.has(x.contact));
+    keepReading(rows, b._asked || 0);
     if (replace) {
       S.listRows = new Set(rows.map((x) => x.contact));   // what the server matched (the open chat is kept in the list even when it does not)
       const keep = S.active ? S.chats.find((x) => x.contact === S.active.contact) : null;
@@ -876,6 +899,7 @@
     renderNav();
     renderList();
     alertIfLate();
+    if (DeskPush.live()) warmSoon();
   }
   // One inbox request at a time: calls made while one is running are folded into one follow-up.
   // poll = a timer refresh: it sends the signature of the list it has, and the server answers
@@ -892,7 +916,7 @@
     // (no signature either when our order was held for the user and could now go back to the server's)
     const thaw = S.listFrozen && !S.active && !listBusyUser();
     const sentSig = poll && !reset && !thaw && S.listSig && S.listSig.limit === limit ? S.listSig.sig : null;
-    listAt = Date.now();
+    const askedAt = listAt = Date.now();
     clearTimeout(againTimer);
     try {
       const args = listArgs({ limit });
@@ -907,7 +931,7 @@
       if (seq !== S.listSeq) return;
       // a message is still on its way into the list (or the numbers are from just before a change): ask once more
       if (b.again > 0) againTimer = setTimeout(() => refreshList(false, true), Math.min(Math.max(b.again, 500), 10000));
-      b._limit = limit;
+      b._limit = limit; b._asked = askedAt;
       S.listQ = args.q;   // the search the rows on screen belong to (Enter in the search box waits for it)
       const same = !!(b.unchanged && sentSig && b.chats == null);
       S.listSig = b.sig ? { sig: b.sig, limit, key, st: b.st || null } : null;
@@ -918,7 +942,10 @@
       }
     } catch (e) {
       if (e.status === 401) { if (window.DeskLeads) window.DeskLeads.close(); api.signOut(); return showLogin('Your access was revoked or expired'); }
-      if (seq === S.listSeq) $('#viewCount').title = `offline: ${e.message}`;
+      if (seq === S.listSeq) {
+        $('#viewCount').title = `offline: ${e.message}`;
+        if (S.listLoading) { S.listErr = e.message; renderList(); }   // nothing to show yet: say so instead of loading for ever
+      }
     } finally {
       if (seq === S.listSeq) {
         listBusy = false;
@@ -953,13 +980,22 @@
     const wait = last + gap - Date.now();
     if (wait <= 0) go(); else queued[what] = setTimeout(go, wait);
   }
+  // push name of a chat -> when it last changed: an answer asked for before that is already old when it arrives
+  const pushedAt = new Map();
+  let liveSince = 0;
+  const outdated = (k, askedAt) => liveSince >= askedAt || (pushedAt.get(k) || 0) >= askedAt;
   function onPush(p) {
+    if (Array.isArray(p.c)) {
+      for (const k of p.c) { pushedAt.delete(k); pushedAt.set(k, Date.now()); }
+      while (pushedAt.size > 300) pushedAt.delete(pushedAt.keys().next().value);
+      for (const v of chatCache.values()) if (v.srvSig && p.c.includes(v.srvSig.pushKey)) v.dirty = true;
+    }
     if (document.hidden) return;
     if (p.l) soon('list', listAt, 3000, () => refreshList(false, true));
     else if (p.h) soon('list', listAt, 5000, () => refreshList(false, true));
     if (S.active && S.active.pushKey && Array.isArray(p.c) && p.c.includes(S.active.pushKey)) soon('chat', chatAt, 1500, () => pollChat());
   }
-  function onPushLive() { if (!document.hidden) { soon('list', listAt, 1000, () => refreshList(false, true)); if (S.active) soon('chat', chatAt, 1000, () => pollChat()); } loopList(); }
+  function onPushLive() { liveSince = Date.now(); for (const v of chatCache.values()) v.dirty = true; if (!document.hidden) { soon('list', listAt, 1000, () => refreshList(false, true)); if (S.active) soon('chat', chatAt, 1000, () => pollChat()); } loopList(); }
 
   function preview(c) {
     const out = c.last_dir === 'Outgoing';
@@ -1167,6 +1203,14 @@
           S.line ? h('button', { class: 'ctx-x', title: 'Show every channel', 'aria-label': 'Show every channel', onclick: () => setLine('') }, '×') : null));
     }
     const list = $('#list');
+    if (!S.chats.length && S.listLoading) {
+      rowEls.clear();
+      if (same(list, `loading|${S.listErr || ''}`)) return;
+      list.replaceChildren(...(S.listErr
+        ? [h('li', { class: 'list-empty' }, `Could not load the list: ${S.listErr} `, h('button', { class: 'btn sm', type: 'button', onclick: () => { if (!S.me) return location.reload(); S.listErr = null; renderList(); refreshList(true); } }, 'Try again'))]
+        : Array.from({ length: 9 }, () => h('li', { class: 'row-wait', 'aria-hidden': 'true' }, h('i'), h('b'), h('span')))));
+      return;
+    }
     if (!S.chats.length) {
       const done = S.view === 'unresolved' && !S.q;
       // the user's own V just emptied Unresolved: a small celebration, once
@@ -1244,50 +1288,184 @@
     S.detailsNarrow = false;
     DeskApi.setChat(contact);
     const a = S.active = { contact, data: null, customer: null, draft: (store('desk_drafts') || {})[contact] || '',
-      nodes: new Map(), media: new Map(), sig: '', srvSig: null, hist: newHist(), floor: null, ceil: null };
+      nodes: new Map(), media: new Map(), sig: '', srvSig: null, hist: newHist(), floor: null, ceil: null,
+      openedAt: Date.now(), dataAt: 0, synced: false, shown: false, armed: null };
     history.replaceState(null, '', `#c=${contact}`);
     markActiveRow(contact);
     renderChatSkeleton(S.chats.find((x) => x.contact === contact));
     showChatPane();
     hydrate(contact);
-    // A chat seen (or prefetched) in the last minute shows at once; the poll below refreshes it.
-    const hit = chatCache.get(contact);
-    if (hit && Date.now() - hit.at < (hit.hist && hit.hist.extended ? 15 * 60000 : 60000)) {
-      a.data = hit.d; a.sig = hit.sig; a.srvSig = hit.srvSig; a.pushKey = hit.srvSig && hit.srvSig.pushKey; a.loaded = hit.d.messages.length;
-      if (hit.hist) { a.hist.hits = hit.hist.hits; a.hist.extended = hit.hist.extended; }
-      renderChat(true);
-    }
+    adopt(a);        // seen or fetched ahead: its messages are here already
+    gate(a);
     await pollChat(true);
     if (S.active !== a) return;
-    if (a.data && a.data.conv.unread) markRead(contact);
-    loadCustomer(contact);
-    // V and J usually go to the next row: fetch it now so it opens instantly too.
-    const L = ordered();
-    const i = L.findIndex((x) => x.contact === contact);
-    const next = i >= 0 ? L[i + 1] : null;
-    if (next) setTimeout(() => { if (S.active === a) prefetchChat(next.contact); }, 600);
+    warmSoon(120);   // V and J usually go to the next rows: have them ready
+  }
+
+  // ---- a chat appears once, complete
+  // Opening a chat shows its name at once; the conversation stays covered until everything in view is there: the newest
+  // messages, the text of its recent voice notes, its last photos. Then it appears in one go, already at the bottom.
+  // Nothing may hold it for long: each part has its own limit, counted from the click or from when the messages arrived,
+  // a part that fails counts as done, and scrolling, clicking or sending uncovers it straight away. Whatever comes
+  // later fills in where it belongs, as before.
+  const GATE = { sync: 900, photo: 1200, voice: 2500, slow: 5000 };
+  function gate(a) {
+    if (!a || S.active !== a || a.shown) return;
+    clearTimeout(a.gateT);
+    const t = Date.now(), again = (at) => { a.gateT = setTimeout(() => gate(a), Math.max(15, at - t)); };
+    if (!a.data) {
+      const late = t - a.openedAt >= GATE.slow;
+      if (a.loadErr || late) waitNote(a.loadErr ? 'Could not load this chat. Trying again…' : 'This is taking longer than usual…', a);
+      if (!late) again(a.openedAt + GATE.slow);
+      return;
+    }
+    const n = $('#chatWaitNote'); if (n && !same(n, '')) n.replaceChildren();   // the messages are here: whatever it said is over
+    const until = [];
+    if (!a.synced) until.push(a.openedAt + GATE.sync);                       // an older copy: give the newest messages a moment
+    if (voicesWaiting(a)) until.push(a.dataAt + GATE.voice);
+    if (photosWaiting(a)) until.push(a.dataAt + GATE.photo);
+    const next = until.filter((x) => x > t);
+    if (next.length) again(Math.min(...next)); else uncover(a);
+  }
+  function uncover(a) {
+    if (!a || S.active !== a || a.shown || !a.data || !a.painted) return;   // (never from inside its own first drawing)
+    a.shown = true;
+    clearTimeout(a.gateT);
+    const box = $('#msgs');
+    if (box && !a.ceil) { box.scrollTop = box.scrollHeight; box._stick = true; }
+    $('#chat').classList.remove('loading');
+    $('#chat').removeAttribute('aria-busy');
+    seen(a);
+    const early = a.sendOnLoad; a.sendOnLoad = '';   // Enter was pressed before the chat was here: exactly that text goes out, or nothing
+    if (early && $('#reply') && $('#reply').value.trim() === early && windowInfo(a.data.conv).open) sendReply();
+  }
+  // read = on screen, with the newest messages
+  function seen(a) {
+    if (a && S.active === a && a.shown && a.synced && a.data.conv.unread && !document.hidden && !reading.has(a.contact)) markRead(a.contact);
+  }
+  function waitNote(text, a) {
+    const n = $('#chatWaitNote');
+    if (!n || same(n, text)) return;
+    n.replaceChildren(text, ' ', h('button', { class: 'btn sm', type: 'button', onclick: () => { a.loadErr = false; a.again = a.busy; pollChat(true); n.replaceChildren('Trying again…'); n._k = null; } }, 'Try now'));
+  }
+  // the voice notes the desk writes out by itself, among the newest messages
+  const recentVoices = (d) => d.messages.slice(-25).filter((m) => isVoiceIn(m) && trStored(m) && now() - Date.parse(m.ts) < TR_AUTO_MS);
+  const trOpen = (m) => { const t = transcripts.get(m.id); return typeof m.transcript !== 'string' && (!t || t.state === 'loading'); };
+  const voicesWaiting = (a) => serverNew && recentVoices(a.data).some(trOpen);
+  // the photos of the last screenful (the box is laid out while it is covered, so they load)
+  function photosWaiting(a) {
+    const box = $('#msgs');
+    if (!box) return false;
+    const top = box.scrollHeight - box.clientHeight * 1.5;
+    return [...box.querySelectorAll('img.media-img')].slice(-8).some((x) => {
+      if (x.complete || !x.isConnected || x.closest('.msg').offsetTop < top) return false;
+      if (!x._gate) { x._gate = true; x.loading = 'eager'; for (const ev of ['load', 'error']) x.addEventListener(ev, () => gate(S.active)); }
+      return true;
+    });
+  }
+  // the copy of this chat fetched ahead or seen before
+  function adopt(a) {
+    const hit = chatCache.get(a.contact);
+    if (!hit || a.data || Date.now() - hit.at > (hit.hist && hit.hist.extended ? 15 : 10) * 60000) return;
+    a.data = hit.d; a.dataAt = Date.now(); a.sig = hit.sig; a.srvSig = hit.srvSig; a.pushKey = hit.srvSig && hit.srvSig.pushKey; a.loaded = hit.d.messages.length;
+    if (hit.hist) { a.hist.hits = hit.hist.hits; a.hist.extended = hit.hist.extended; }
+    if (hit.armed !== undefined) a.armed = hit.armed;
+    a.synced = cacheFresh(a.contact, hit);
+    renderChat(true);   // (openChat looks at the gate next)
   }
   // Recently loaded chats (last payload per contact), for instant J/K/V.
   const chatCache = new Map();
   function cachePut(contact, d, sigv, srvSig = null, hist = null) {
     chatCache.delete(contact);
     chatCache.set(contact, { d, sig: sigv, srvSig, at: Date.now(), hist: hist && { hits: hist.hits, extended: hist.extended } });
-    if (chatCache.size > 12) chatCache.delete(chatCache.keys().next().value);
+    if (chatCache.size > 30) chatCache.delete(chatCache.keys().next().value);
     // long histories take memory: keep the two most recent
     const big = [...chatCache.entries()].filter(([, v]) => v.hist && v.hist.extended);
     for (const [k] of big.slice(0, Math.max(0, big.length - 2))) chatCache.delete(k);
   }
+  // Is this copy what the server would answer now? With the live push connected: yes, until the push names the chat.
+  // Without it only for a few seconds. The list knows the newest message too.
+  function cacheFresh(contact, hit) {
+    if (!hit || hit.dirty) return false;
+    const row = S.chats.find((x) => x.contact === contact);
+    if (row && hit.d.conv.last_at !== row.last_at) return false;
+    return Date.now() - hit.at < (DeskPush.live() && hit.srvSig && hit.srvSig.pushKey ? 5 * 60000 : 20000);
+  }
   const prefetching = new Set();
-  async function prefetchChat(contact) {
+  const ahead = { times: [], last: new Map(), fails: 0, holdUntil: 0 };
+  async function prefetchChat(contact, next = false) {
     const hit = chatCache.get(contact);
-    if (prefetching.has(contact) || (hit && (Date.now() - hit.at < 30000 || (hit.hist && hit.hist.extended))) || document.hidden) return;
+    if (document.hidden || prefetching.has(contact) || prefetching.size >= 2 || (S.active && S.active.contact === contact)) return;
+    if (hit && (cacheFresh(contact, hit) || (hit.hist && hit.hist.extended))) { warmParts(contact, hit); return; }
+    const askedAt = Date.now();
+    // Only a head start, so it never costs the server much: not at all for a while after a failure (1 min, then 2, 4… up to
+    // 10), the same chat at most every 30 s, at most 24 a minute (the very next row
+    // always: it is opened as fast as somebody presses V anyway).
+    if (askedAt < ahead.holdUntil || askedAt - (ahead.last.get(contact) || 0) < 30000) return;
+    ahead.times = ahead.times.filter((t) => askedAt - t < 60000);
+    if (ahead.times.length >= 24 && !next) return;
+    ahead.times.push(askedAt);
+    ahead.last.delete(contact); ahead.last.set(contact, askedAt);
+    if (ahead.last.size > 60) ahead.last.delete(ahead.last.keys().next().value);
     prefetching.add(contact);
-    try { const d = await api.call('chat', { contact, limit: 80 }); const { st, push_k: pushKey } = d; delete d.st; delete d.push_k; if (!d.unchanged && d.conv && Array.isArray(d.messages)) cachePut(contact, d, sig(d), d.sig ? { sig: d.sig, limit: 80, st, pushKey } : null); } catch (e) { /* only a head start */ }
+    try {
+      // the copy we have is named, so the server can answer "unchanged" from its cheap check
+      const old = hit && hit.srvSig && hit.srvSig.sig ? hit.srvSig : null, limit = old ? old.limit : 80;
+      const d = await api.call('chat', { contact, limit, ...(old ? { sig: old.sig, ...(old.st ? { st: old.st } : {}) } : {}) });
+      ahead.fails = 0;
+      const { st, push_k: pushKey, sale_armed: armed } = d; delete d.st; delete d.push_k; delete d.sale_armed;
+      if (d.unchanged) {
+        if (!old || chatCache.get(contact) !== hit) return;
+        hit.at = Date.now(); hit.dirty = outdated(old.pushKey, askedAt);
+        if (st) hit.srvSig = { ...old, st };
+        if (askedAt > (rang.get(contact) || 0)) hit.armed = armed;
+        return;
+      }
+      if (!d.conv || !Array.isArray(d.messages)) return;
+      d.more = !!d.more || d.messages.length >= limit;
+      const a = S.active;
+      if (a && a.contact === contact && a.data) return;          // opened meanwhile and already loaded: its own copy is newer
+      cachePut(contact, d, sig(d), d.sig ? { sig: d.sig, limit, st, pushKey } : null);
+      const mine = chatCache.get(contact);
+      if (rang.has(contact) ? askedAt > rang.get(contact) : true) mine.armed = armed;
+      mine.dirty = outdated(pushKey, askedAt);
+      if (a && a.contact === contact) { adopt(a); gate(a); } else warmParts(contact, mine);
+    } catch (e) { ahead.holdUntil = Date.now() + Math.min(600000, 60000 * 2 ** ahead.fails++); trAhead.length = 0; }
     finally { prefetching.delete(contact); }
   }
+  const warmPics = new Map();   // link -> the photo itself, loaded ahead; the bubble uses this very element
+  // the slow parts of a chat fetched ahead: the text of its recent voice notes, its last photos
+  function warmParts(contact, hit) {
+    if (hit.warm) return;
+    hit.warm = true;
+    for (const m of hit.d.messages.slice(-10)) {
+      const src = api.mediaSource(m);
+      if (!src || !/image|sticker/i.test(m.media_type || '')) continue;
+      if (warmPics.has(src.url)) continue;
+      const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = src.url;
+      warmPics.set(src.url, im);
+      if (warmPics.size > 40) warmPics.delete(warmPics.keys().next().value);
+    }
+    if (serverNew) for (const m of recentVoices(hit.d).reverse()) if (trOpen(m)) trAhead.push({ contact, id: m.id });
+    while (trAhead.length > 8) trAhead.shift();
+    trPump();
+  }
+  // The next two rows below the open chat (or the first two), only while somebody is at the desk.
+  let warmTimer = null, usedAt = Date.now();
+  for (const ev of ['pointermove', 'pointerdown', 'keydown']) window.addEventListener(ev, () => { usedAt = Date.now(); }, { passive: true, capture: true });
+  function warmSoon(ms = 1500) {
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      if (document.hidden || Date.now() - usedAt > 120000) return;
+      const L = ordered(), i = S.active ? L.findIndex((x) => x.contact === S.active.contact) : -1;
+      L.slice(i + 1, i + 3).forEach((x, k) => prefetchChat(x.contact, k === 0));
+    }, ms);
+  }
   function showChatPane() { $('#app').classList.add('chat-open'); }
+  let leftAt = null;   // the chat just left (U, Esc) and its place in the list: J goes on from there
   function closeChat() {
     if (!voiceMayLeave()) return;
+    if (S.active) leftAt = { contact: S.active.contact, i: ordered().findIndex((x) => x.contact === S.active.contact), key: listKey() };
     S.nav = (S.nav || 0) + 1;
     S.active = null;
     DeskApi.setChat(null);
@@ -1295,6 +1473,7 @@
     $('#app').classList.remove('chat-open');
     const chat = $('#chat');
     chat.className = 'chat-pane empty';
+    chat.removeAttribute('aria-busy');
     chat.replaceChildren(...emptyChat());
     $('#details').hidden = true;
     $('#details')._k = null;
@@ -1310,14 +1489,33 @@
       h('button', { class: 'btn', onclick: () => { const f = ordered()[0]; if (f) openChat(f.contact); } }, 'Open the first chat', h('kbd', null, 'J')))];
   }
 
+  // contact -> what the user just did to its unread mark. A list asked for before the server knew still says the old thing.
+  const reading = new Map();
+  function keepReading(rows, askedAt) {
+    for (const [c, m] of reading) if (askedAt >= m.doneAt) reading.delete(c);
+    for (const x of rows) { const m = reading.get(x.contact); if (m && !!x.unread !== m.unread && (x.last_in_at || '') <= m.last) {   // (a newer message is really unread)
+      x.unread = m.unread; x.unread_n = m.unread ? Math.max(1, x.unread_n || 0) : 0; } }
+  }
   async function markRead(contact, unread = false) {
+    const r = S.chats.find((x) => x.contact === contact);
+    const was = r && [r.unread, r.unread_n];
+    const conv = S.active && S.active.contact === contact && S.active.data ? S.active.data.conv : null;
+    const mark = { unread, doneAt: Infinity, last: (r && r.last_in_at) || '' };
+    reading.set(contact, mark);
+    if (r) { r.unread = unread; r.unread_n = unread ? Math.max(1, r.unread_n || 0) : 0; renderList(); }
+    if (conv && !unread) conv.unread = false;
     try {
       await api.call('read', { contact, unread });
-      const r = S.chats.find((x) => x.contact === contact);
-      if (r) { r.unread = unread; r.unread_n = unread ? 1 : 0; }
-      if (!unread && S.active && S.active.data && S.active.contact === contact) S.active.data.conv.unread = false;
+      mark.doneAt = Date.now();
       refreshList();
-    } catch (e) { /* next poll retries */ }
+    } catch (e) { // back as it was; the next look at the chat tries again
+      if (reading.get(contact) !== mark) return;
+      reading.delete(contact);
+      if (r) { [r.unread, r.unread_n] = was; renderList(); }
+      if (conv && !unread) conv.unread = true;
+      S.listSig = null; refreshList();   // the row may have been replaced meanwhile: take the server's word
+      if (unread) toast('Could not mark as unread', 'error');
+    }
   }
 
   let chatTimer = null;
@@ -1341,7 +1539,7 @@
     const a = S.active;
     if (!a || a.busy) return; // busy is per chat: a slow poll of the previous chat never blocks the next one
     a.busy = true;
-    chatAt = Date.now();
+    const askedAt = chatAt = Date.now();
     try {
       // The poll refreshes only the newest messages; older ones loaded by scrolling up stay (see mergeWindow).
       // (Asking for everything loaded used to cut the chat back to the server's 300 maximum every 4 s.)
@@ -1349,13 +1547,15 @@
       // the server's signature of what we show: it answers {unchanged} when nothing changed
       const sent = a.data && a.srvSig && a.srvSig.limit === limit ? a.srvSig.sig : null;
       const d = await api.call('chat', { contact: a.contact, limit, ...(sent ? { sig: sent, ...(a.srvSig.st ? { st: a.srvSig.st } : {}) } : {}) });
-      const { st, push_k: pushKey } = d;   // the server's stamp and the push's name of this chat: not part of its content
-      delete d.st; delete d.push_k;
+      const { st, push_k: pushKey, sale_armed: armed } = d;   // the server's stamp, the push's name of this chat, a sale waiting for its account: not part of its content
+      delete d.st; delete d.push_k; delete d.sale_armed;
       if (S.active !== a) return;
+      if (armed !== undefined && askedAt > (rang.get(a.contact) || 0)) a.armed = armed;   // (an answer from before the bell rang does not arm it again)
+      a.loadErr = false;
       if (pushKey) a.pushKey = pushKey;
       if (d.now) S.skew = Date.parse(d.now) - Date.now();
       if (d.unchanged) {
-        if (sent && a.data) { if (st && a.srvSig && a.srvSig.sig === d.sig) a.srvSig = { ...a.srvSig, st }; const hit = chatCache.get(a.contact); if (hit) hit.at = Date.now(); return; }
+        if (sent && a.data) { if (st && a.srvSig && a.srvSig.sig === d.sig) a.srvSig = { ...a.srvSig, st }; const hit = chatCache.get(a.contact); if (hit) { hit.at = Date.now(); hit.dirty = outdated(a.pushKey, askedAt); } a.synced = true; return; }
         a.srvSig = null; return; // unexpected: ask for the full chat next time
       }
       if (!d || !d.conv || !Array.isArray(d.messages)) { a.srvSig = null; return; }
@@ -1366,9 +1566,12 @@
       // the window is full: there may be more before it, even when the server's "more" missed a same-second tie
       d.more = !!d.more || d.messages.length >= limit;
       a.data = mergeWindow(a, prev, d);
+      a.synced = true;
+      if (!prev) a.dataAt = Date.now();
       a.sig = s;
       a.loaded = a.data.messages.length;
       cachePut(a.contact, a.data, s, a.srvSig, a.hist);
+      chatCache.get(a.contact).dirty = outdated(a.pushKey, askedAt);
       const row0 = S.chats.find((x) => x.contact === a.contact);
       if (row0) { row0.sys = d.thread; row0.labels = d.conv.labels; }
       if (!prev) renderChat(true);
@@ -1380,29 +1583,38 @@
           a.unseen = (a.unseen || 0) + d.messages.filter((m) => m.dir === 'Incoming' && tsOf(m) > was).length;
         }
         renderHead(); renderSysbar(); renderLabelbar(); renderMessages(false); renderComposerState(); renderDetails();
-        if (newIn && !document.hidden) markRead(a.contact);
+        if (newIn && !document.hidden && a.shown) markRead(a.contact);
       } else noteMedia(d);
     } catch (e) {
       chatAt = 0;   // ask again at the next 4 s turn
-      if (e.status === 404 && first) { toast('Chat not found', 'error'); closeChat(); }
-    } finally { a.busy = false; }
+      if (e.status === 404 && first) { if (S.active === a) { toast('Chat not found', 'error'); closeChat(); } }
+      else if (!a.data) a.loadErr = true;
+    } finally {
+      a.busy = false;
+      if (a.again && !a.data && S.active === a) { a.again = false; pollChat(true); }   // "Try now" pressed while this one was failing
+      gate(a); seen(a);
+    }
   }
 
   function renderChatSkeleton(c) {
     const chat = $('#chat');
-    chat.className = 'chat-pane';
+    chat.className = 'chat-pane loading';
+    chat.setAttribute('aria-busy', 'true');
     chat.replaceChildren(
       h('header', { class: 'chat-head', id: 'chatHead' }),
       h('div', { class: 'sysbar', id: 'sysbar', 'aria-label': 'System label' }),
       h('div', { class: 'labelbar', id: 'labelbar', role: 'toolbar', 'aria-label': 'Your labels' }),
       h('div', { class: 'hist-float', id: 'histFloat', role: 'status', 'aria-live': 'polite' }),
       h('div', { class: 'msgs', id: 'msgs' }),
+      h('div', { class: 'chat-wait', id: 'chatWait' }, h('div', null, h('p', { id: 'chatWaitNote' }), ...['in', 'out', 'in', 'in', 'out', 'in'].map((x) => h('i', { class: x })))),
       h('div', { class: 'jump-float', id: 'jumpFloat' }),
       h('div', { class: 'composer-wrap', id: 'composerWrap' }));
     const box = $('#msgs');
     box._stick = true;
     // pictures, voice players and transcripts that grow after they are drawn must not move what you read
     box._sizes = typeof ResizeObserver === 'function' ? new ResizeObserver((es) => holdView(box, es)) : null;
+    // somebody who scrolls or clicks into a covered chat wants to see what is there
+    for (const ev of ['wheel', 'pointerdown', 'touchstart']) for (const x of [box, $('#chatWait')]) x.addEventListener(ev, () => uncover(S.active), { passive: true });
     box.addEventListener('scroll', () => { box._stick = !(S.active && S.active.ceil) && nearBottom(box); histScroll(box); }, { passive: true });
     // already at the top (or a chat too short to scroll): a wheel / swipe upwards counts as reaching the top
     // one swipe of a trackpad sends many wheel events: only the first of a gesture counts
@@ -1466,7 +1678,8 @@
   }
   // The one big action, like BSB's "Mark complete": V = resolve.
   function completeButton() {
-    const t = S.active && S.active.data ? S.active.data.thread : null;
+    const row = S.active && !S.active.data ? S.chats.find((x) => x.contact === S.active.contact) : null;
+    const t = S.active && S.active.data ? S.active.data.thread : row ? row.sys : null;   // while it loads: what the list knows
     if (t && t.kind === 'support' && t.status === 'resolved') {
       return h('button', { class: 'btn sm', title: 'Solved. Reopen it?', onclick: () => reopen(t) }, icon('check', 'sm'), 'Reopen');
     }
@@ -1551,11 +1764,11 @@
   }
   // What V will do on this support chat.
   function resolveHint(g) {
-    if (g.can_send) return h('span', { class: 'v-hint ok' }, h('kbd', null, 'V'), ' solves and sends a closing message');
-    if (g.closer_sent) return h('span', { class: 'v-hint' }, h('kbd', null, 'V'), ' solves without a message · closing message already sent');
+    if (g.can_send) return h('span', { class: 'v-hint ok' }, h('kbd', null, 'V'), h('span', null, ' solves and sends a closing message'));
+    if (g.closer_sent) return h('span', { class: 'v-hint' }, h('kbd', null, 'V'), h('span', null, ' solves without a message · closing message already sent'));
     const since = !g.window_open && g.last_in_at ? 'reply window closed' : g.last_in_at ? `customer last wrote ${dur(now() - Date.parse(g.last_in_at))} ago` : 'the customer never wrote';
     return h('span', { class: 'v-hint', title: `A closing message is only sent if the customer wrote in the last ${g.recent_hours || 4}h (1h from 11pm to 7am).` },
-      h('kbd', null, 'V'), ` solves without a message · ${since}`);
+      h('kbd', null, 'V'), h('span', null, ` solves without a message · ${since}`));
   }
   function salesHint(t) {
     if (t.stage === 'bought') return t.bought_product ? `${PRODUCTS[t.bought_product] || t.bought_product}${t.bought_at ? ' · ' + ago(t.bought_at) : ''}` : '';
@@ -1566,11 +1779,14 @@
   async function setKind(t, kind, product) {
     if (!kind) { toast('Pick Sales, Support or Ignore first'); return; }
     if (t.kind === 'support' && kind !== 'support' && t.status === 'open' && !confirm('Move this open support episode out of Support?')) return;
+    const a = S.active, was = t.kind;
+    const paint = (k) => { t.kind = k; if (S.active !== a || !a || !a.data || a.data.thread !== t) return; renderSysbar(); renderLabelbar(); };
+    paint(kind);
     try {
       await api.call('set_kind', { thread_id: t.id, kind, product: product ?? t.product ?? null });
       toast(`System label: ${kind}${product ? ' · ' + (PRODUCTS[product] || product) : ''}`);
       await pollChat(); refreshList();
-    } catch (e) { toast(e.message, 'error'); }
+    } catch (e) { paint(was); toast(e.message, 'error'); }
   }
   async function setStage(t, stage) {
     try { await api.call('set_stage', { thread_id: t.id, stage }); await pollChat(); refreshList(); } catch (e) { toast(e.message, 'error'); }
@@ -1652,6 +1868,8 @@
   function paintPending(p) {
     // (replaceChildren prints a null argument as the word "null")
     p.textEl.replaceChildren(...[h('div', null, p.text), p.sub ? h('div', { class: 'undo-sub' }, p.sub) : null].filter(Boolean));
+    p.box.classList.toggle('says', p.text.includes(' · sending “'));   // a message is about to go out: readable without pointing at it
+    p.box.title = [p.textEl.firstChild.textContent, p.sub].filter(Boolean).join('\n');
     p.prog.replaceChildren(p.checking ? h('i', { class: 'checking' }) : h('i', { style: `animation-duration:${p.ms}ms` }));
   }
   function startPending({ text, sub, ms, run, contact, undoMsg, check }) {
@@ -1670,7 +1888,7 @@
       h('div', { class: 'undo-bar' }, p.textEl,
         h('div', { class: 'undo-btns' },
           h('button', { class: 'btn sm', title: 'Undo (Z)', onclick: () => cancelPending() }, 'Undo', h('kbd', null, 'Z')),
-          h('button', { class: 'btn sm primary', title: 'Do it now (Enter)', onclick: flushPending }, 'Now', h('kbd', null, '↵')))),
+          h('button', { class: 'btn sm', title: 'Do it now, without waiting', onclick: flushPending }, 'Now'))),
       p.prog);
     paintPending(p);
     document.querySelectorAll('.undo').forEach((x) => x.remove());
@@ -1688,6 +1906,7 @@
   // Takes the solved chat out of the list (rows above it do not move; the ones below slide up
   // by one) and opens the row that took its place.
   function goNext(contact) {
+    for (const v of listCache.values()) v.chats = v.chats.filter((x) => x.contact !== contact);
     const i = S.chats.findIndex((x) => x.contact === contact);
     lastRemoved = i >= 0 ? { row: S.chats[i], index: i } : null;
     if (!S.active || S.active.contact !== contact) { S.chats = S.chats.filter((x) => x.contact !== contact); renderList(true); return; }
@@ -1723,28 +1942,37 @@
   // V pressed twice / Solve double-clicked: the first press opened the next chat, the second would solve that one
   // too (and skip the first one's undo). A press within 600 ms of the last one on another chat is ignored.
   let lastComplete = { at: 0, contact: '' };
-  function completeChat() {
+  function completeChat(typed) {   // typed === true: Ctrl+Enter with a reply, never a double press
     const a = S.active;
-    if (!a || !a.data) return;
+    if (!a) return;
+    if (!a.shown) { toast('Still loading this chat'); return; } // still covered: nobody solves a chat they have not seen
+    if (!a.synced) { toast('Checking for new messages, press V again in a moment'); return; }   // an older copy is on screen
     const contact = a.contact;
     if (hiding.has(contact)) return; // V pressed twice: the first one is on its way
     const t0 = Date.now();
-    if (t0 - lastComplete.at < 600 && lastComplete.contact !== contact) return;
+    if (typed !== true && t0 - lastComplete.at < 600 && lastComplete.contact !== contact) return;
     lastComplete = { at: t0, contact };
     const name = displayName(a.data.conv);
     const t = a.data.thread;
-    const inflight = unsent(contact).filter((x) => x.status === 'sending' && x.done).map((x) => x.done);
+    const going = unsent(contact).filter((x) => x.status === 'sending' && x.done), inflight = going.map((x) => x.done);
     // An admin sent this chat back and nobody replied since: the server refuses, so say it right here.
     if (t && t.status === 'open' && t.hold && !t.hold.replied && !isAdmin() && !inflight.length) {
       toast(`Not solved — ${t.hold.by || 'An admin'} sent this chat back: reply to the customer first`, 'error');
       return;
     }
     const verb = !todo(t) ? 'Closing' : t.kind === 'support' ? 'Solving' : 'Completing';
-    // a reply still being sent must reach the server first, or the check would not see it
-    const plan = (async () => { if (inflight.length) await Promise.all(inflight); return api.call('complete_plan', { contact }); })();
+    // a reply still being sent must reach the server first, or the check would not see it; if it fails, nothing is solved
+    let asked = 0;
+    const plan = (async () => { if (inflight.length) {
+        await Promise.all(inflight);
+        if (going.some((x) => x.status === 'failed')) throw new Error('your reply was not sent');
+      }
+      asked = Date.now();
+      return api.call('complete_plan', { contact }); })();
     goNext(contact);
     const p = startPending({ contact, check: true, ms: 0, text: [h('b', null, `${verb} ${name}`), ' · checking…'],
-      sub: inflight.length ? 'Waiting for your reply to be sent first' : null });
+      sub: inflight.length ? 'Waiting for your reply to be sent first' : null, undoMsg: inflight.length ? 'Not solved. Your reply is still sent' : undefined });
+    p.askedAt = () => asked;
     plan.then((r) => planArrived(p, r, contact, name), (e) => planArrived(p, { error: e }, contact, name));
   }
   function planArrived(p, res, contact, name) {
@@ -1761,12 +1989,20 @@
       backTo(contact, res.message ? `${name} not solved — ${res.message}` : `Can't solve ${name}: ${(res.reasons || []).map((r) => GATE_TEXT[r] || r).join(' ')}`);
       return;
     }
-    if (res.stop) { drop(null); stopWarning(res, contact, name); return; }
+    if (res.stop) { drop(null); whenQuiet(() => { if (!(repliedAt.get(contact) >= p.askedAt()) && !unsent(contact).some((x) => x.live)) stopWarning(res, contact, name); }); return; }   // answered since the check was asked for: nothing to stop
     const act = planAction(res, contact, name);
     Object.assign(p, { checking: false, text: act.text, sub: act.sub || null, ms: act.ms, job: act.run });
     if (p.fast || pending !== p) { p.run(); return; } // "Now" was pressed, or the next action took the bar
     paintPending(p);
     p.timer = setTimeout(flushPending, p.ms);
+  }
+  // Runs fn once nobody has typed for 1.5 s and no other dialog or recording is in the way: a dialog that opens under
+  // somebody's hands takes their next key. The chat is already back in the list meanwhile, so nothing is lost by waiting.
+  let typedKeyAt = 0;
+  const repliedAt = new Map();   // customer -> when a reply from this page last went out
+  window.addEventListener('keydown', (e) => { if (/^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) typedKeyAt = Date.now(); }, { passive: true, capture: true });
+  function whenQuiet(fn) {
+    if (Date.now() - typedKeyAt < 1500 || !$('#modal').hidden || viewer || voice.phase !== 'idle') setTimeout(() => whenQuiet(fn), 300); else fn();
   }
   // What the undo bar says and does for a plan from the server.
   function planAction(plan, contact, name) {
@@ -1823,7 +2059,7 @@
     const KIND = { still_broken: 'The customer says it is still not working', unanswered_question: 'The customer asked something and nobody answered', waiting_delivery: 'The customer is waiting for something they paid for or were promised' };
     const HOLD_MS = 3000;
     let timer = null;
-    const back = h('button', { class: 'btn primary sw-back', onclick: () => { closeModal(); toast(`${name} stays in Unresolved`); backTo(contact, null, true); } }, `Go back to ${name}`, h('kbd', null, 'Esc'));
+    const back = h('button', { class: 'btn primary sw-back', onclick: () => { closeModal(); toast(`${name} stays in Unresolved`); backTo(contact, null, true); } }, `Go back to ${name}`);
     const fill = h('i', { class: 'sw-fill' });
     const hold = h('button', { class: 'btn sw-hold', type: 'button', 'aria-label': 'Hold 3 seconds to approve' }, fill, h('span', null, 'Hold 3 seconds to approve'));
     const stop = () => { clearTimeout(timer); timer = null; hold.classList.remove('holding'); };
@@ -1852,8 +2088,15 @@
       h('div', { class: 'sw-foot' }, back, hold));
     const guard = new MutationObserver(() => { if (!document.body.contains(box)) { stop(); guard.disconnect(); } });
     guard.observe(document.body, { childList: true, subtree: true });
+    // the first keys may still belong to what the person was doing: nothing here is pressed by them
+    const openedAt = Date.now();
+    box.addEventListener('keydown', (e) => { if (Date.now() - openedAt < 700 && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); } }, true);
+    box.tabIndex = -1;
+    const wasIn = document.activeElement && document.activeElement.id === 'reply' && S.active ? S.active.contact : null;
     openModal(box, true);
-    setTimeout(() => back.focus(), 40);
+    // closed without going anywhere: back to the half-written reply, or its next letters would be shortcuts
+    if (wasIn) modalOnClose = () => setTimeout(() => { if (S.active && S.active.contact === wasIn && $('#modal').hidden) focusReply(); }, 0);
+    setTimeout(() => box.focus(), 40);
   }
   function silentPending(contact, name, threadId, why, opt = {}) {
     goNext(contact);
@@ -1972,10 +2215,10 @@
     ]],
     ['While “Solving…” shows', [
       ['Z', null, 'Undo: nothing is sent', ''],
-      ['Enter', null, 'Send it now', ''],
     ]],
     ['Message box', [
       ['Enter', null, 'Send', ''],
+      ['Ctrl+Enter', null, 'Send, then solve / complete the chat (V)', ''],
       ['Shift+Enter', null, 'New line', ''],
       ['/', null, 'Quick replies (at the start of the box)', 'Tab after /'],
     ]],
@@ -2359,7 +2602,7 @@
   // repeats by id, so messages sharing a second at a page edge are never skipped.
   const PAGE_FEW = 120, PAGE_ALL = 300;     // the server sends at most 300 per call
   const POLL_WINDOW = 120;                  // newest messages refreshed by the poll once older ones are loaded
-  const RENDER_MAX = 900, RENDER_START = 400, REVEAL = 300, DRAW_MAX = 2500;
+  const RENDER_MAX = 200, RENDER_START = 120, REVEAL = 300, DRAW_MAX = 2500;
   const newHist = () => ({ hits: 0, busy: null, err: null, armed: true, extended: false, pre: null, stop: false, quietUntil: 0, flash: null });
   const tsCache = new WeakMap();
   function tsOf(m) { let t = tsCache.get(m); if (t === undefined) { t = Date.parse(m.ts); tsCache.set(m, t); } return t; }
@@ -2808,6 +3051,7 @@
   const transcripts = new Map();   // message id -> { state: 'loading' | 'ok' | 'failed', text }
   const TR_AUTO_MS = 24 * 3600000;
   let trBusy = 0;
+  const trAhead = [];              // { contact, id } of chats fetched ahead
   const isVoiceIn = (m) => {
     const t = String(m.media_type || '').toLowerCase();
     return m.dir !== 'Outgoing' && /audio|voice|ptt/.test(t) && !/image|sticker|video|reel|document|file/.test(t);
@@ -2819,6 +3063,7 @@
     if (transcripts.size > 600) transcripts.delete(transcripts.keys().next().value);
     const el = S.active && S.active.tr && S.active.tr.get(id);
     if (el) trPaint(el);
+    if (v.state !== 'loading' && S.active && !S.active.shown) gate(S.active);
   }
   // what the server already knows goes straight into the cache
   function trSync(m) {
@@ -2857,17 +3102,20 @@
     trSet(id, { state: 'loading' });
     trBusy++;
     try {
-      const r = await api.call('transcribe', { contact, id });
+      // an answer that never comes must not keep its place in the queue: after 20 s the line offers "Show text"
+      const r = await Promise.race([api.call('transcribe', { contact, id }), wait(20000).then(() => { throw new Error('too slow'); })]);
       trSet(id, { state: 'ok', text: String((r && r.text) || '').trim() });
     } catch (e) { trSet(id, { state: 'failed' }); }   // no toast: the line offers "Show text" again
     finally { trBusy--; trPump(); }
   }
   function trPump() {
     const a = S.active;
-    if (!serverNew || !a || !a.data || document.hidden || trBusy >= 2) return;
-    const fresh = a.data.messages.filter((m) => isVoiceIn(m) && !transcripts.has(m.id) && typeof m.transcript !== 'string' && trStored(m) && now() - Date.parse(m.ts) < TR_AUTO_MS)
+    if (!serverNew || document.hidden || trBusy >= 3) return;
+    const fresh = !a || !a.data ? [] : a.data.messages.filter((m) => isVoiceIn(m) && !transcripts.has(m.id) && typeof m.transcript !== 'string' && trStored(m) && now() - Date.parse(m.ts) < TR_AUTO_MS)
       .sort((x, y) => Date.parse(y.ts) - Date.parse(x.ts));
-    for (const m of fresh) { if (trBusy >= 2) break; trAsk(a.contact, m.id); }
+    for (const m of fresh) { if (trBusy >= 3) break; trAsk(a.contact, m.id); }
+    // then those of the chats fetched ahead, never in the way of the open chat
+    while (trBusy < 2 && trAhead.length) { const x = trAhead.pop(); trAsk(x.contact, x.id); }
   }
 
   function bubble(m, first, reacts) {
@@ -2975,7 +3223,11 @@
     return keepMedia(`m:${m.id}`, kind, src.url, (ent) => {
       const badge = src.ours ? null : h('span', { class: 'media-src', title: 'Shown from the BSB / Instagram link until our copy is ready' }, 'BSB link');
       if (isImg) {
-        const img = h('img', { src: src.url, loading: 'lazy', decoding: 'async', alt: 'photo', class: `media-img${/sticker/.test(media) ? ' sticker' : ''}`, referrerpolicy: 'no-referrer', onclick: () => lightbox(img.getAttribute('src'), img) });
+        const ready = warmPics.get(src.url);
+        warmPics.delete(src.url);
+        const cls = `media-img${/sticker/.test(media) ? ' sticker' : ''}`, open = () => lightbox(img.getAttribute('src'), img);
+        const img = ready && ready.complete && ready.naturalWidth ? ready : h('img', { src: src.url, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+        img.alt = 'photo'; img.className = cls; img.addEventListener('click', open);
         ent.media = img;
         retryMedia(ent, () => {
           api.report('media', 'photo did not load', { ours: !!src.ours, tries: ent.retries || 0 });
@@ -2998,7 +3250,8 @@
         ent.el = h('a', { class: 'doc', href: src.url, target: '_blank', rel: 'noopener noreferrer' }, icon('file', 'sm'), (m.text || '').replace(/^📎\s*/, '').slice(0, 60) || 'Document');
         ent.el.addEventListener('click', () => { if (ent.latest) ent.el.href = ent.latest; });
       } else {
-        const pl = voicePlayer(src.url, () => ent.latest);
+        // a recent one shows its length at once
+        const pl = voicePlayer(src.url, () => ent.latest, src.ours && m.dir !== 'Outgoing' && now() - Date.parse(m.ts) < TR_AUTO_MS ? 'metadata' : 'none');
         ent.media = pl.audio;
         if (pl.audio) retryMedia(ent, null);
         ent.el = h('div', { class: 'media voice' }, pl.el, badge);
@@ -3140,12 +3393,21 @@
       if (ta.value === '/') { ta.value = ''; autosize(ta); updateSend(); saveDraft(''); openQuick(); }
       else { autosize(ta); updateSend(); saveDraft(ta.value); }
       // colleagues see "… is replying" (only the fact that this box is being typed in is sent)
+      askArmed(ta.value);
       const was = api.isTyping();
       api.noteTyping(!!ta.value.trim());
       if (!was && api.isTyping()) pollChat();
     });
     ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendReply(); }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const both = (e.ctrlKey || e.metaKey) && !e.repeat, solve = both && S.active && S.active.shown && S.active.synced;
+        const before = ta.value.trim();
+        sendReply();
+        if (solve && before && !ta.value) completeChat(true);
+        else if (both && before && !ta.value) toast('Sent, not solved yet: press Esc, then V');
+          // sent (the box emptied): solve it too; the check waits for the send
+      }
     });
     ta.addEventListener('paste', (e) => {
       const f = [...(e.clipboardData || {}).files || []].find((x) => /^image\//.test(x.type));
@@ -3190,7 +3452,7 @@
     const note = $('#composerNote');
     if (ig && w.left < 6 * 86400000) note.textContent = 'Over 24h: Instagram sends this with the human-agent tag';
     else if (tt) note.textContent = `Enter to send · text only · ${TT_RULE}${w.tt ? ` (${w.tt.sent} sent)` : ''}`;
-    else note.textContent = 'Enter to send · Shift+Enter new line · paste a photo to send it';
+    else note.textContent = 'Enter to send · Ctrl+Enter to send and solve · Shift+Enter new line · paste a photo to send it';
     updateSend();
   }
   function maxLen() { const c = S.active && (S.active.data ? S.active.data.conv : null); return c && isIg(c) ? 1000 : c && isTt(c) ? 6000 : 4096; }
@@ -3204,7 +3466,8 @@
     cc.className = n > max ? 'over' : '';
     $('#sendBtn').disabled = !n || n > max;
   }
-  function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(180, ta.scrollHeight) + 'px'; }
+  const selfSizing = !!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'));   // the browser grows the box itself (css #reply)
+  function autosize(ta) { if (selfSizing) return; ta.style.height = 'auto'; ta.style.height = Math.min(180, ta.scrollHeight) + 'px'; }
   let draftTimer;
   function saveDraft(v) {
     if (!S.active) return;
@@ -3220,12 +3483,15 @@
 
   async function sendReply() {
     const ta = $('#reply');
-    if (!ta || !S.active || !S.active.data) return;
+    if (!ta || !S.active) return;
+    if (!S.active.data) { S.active.sendOnLoad = ta.value.trim(); return; }   // goes out the moment the chat is here
     if (ta.dataset.contact !== S.active.contact || S.active.data.conv.contact !== S.active.contact) { toast('This chat just changed: check who you are writing to, then send again', 'error'); return; }
     const text = ta.value.trim();
     if (!text || text.length > maxLen()) return;
     const p = { request_id: uuid(), text, status: 'sending', at: now() };
     addPending(p, S.active);
+    uncover(S.active);
+    ringNow(p, S.active);
     ta.value = ''; autosize(ta); saveDraft(''); updateSend();
     api.noteTyping(false);
     renderMessages(true);
@@ -3362,6 +3628,7 @@
           const owner = `${o.name ? o.name + ' · ' : ''}${/^(ig|tt)_/.test(o.owner) ? o.owner : '…' + String(o.owner).slice(-4)}`;
           // (fix 2026-12-11) was a native confirm() with OK focused: Enter sent the link, and 78 of 81 warnings
           // in 9 days were clicked through. Now "Don't send" is the default and sending needs the last 4 digits.
+          if (p.rang) unring(p);   // no celebration behind this question; if it is sent after all, the answer rings
           if (!(await askLinkOwner(o.kind, owner, who, p.contact))) {
             api.report('link_owner_cancel', `${o.kind} not sent: belongs to another customer`, { contact: p.contact, owner: String(o.owner), request_id: p.request_id });
             throw Object.assign(new Error(`not sent: this ${o.kind} belongs to ${owner}`), { status: 409, quiet: true });
@@ -3371,10 +3638,15 @@
         }
       }
       forget(p);
-      if (r && r.sale) saleBell(p.contact, r.sale);
+      repliedAt.set(p.contact, Date.now());
+      const twin = outbox.some((x) => x.contact === p.contact && x.live && x.rang);   // the bell for this sale rang with that one
+      if (p.delivery && !outbox.some((x) => x.contact === p.contact && x.live && x.delivery)) rang.set(p.contact, Date.now());
+      if (r && r.sale && !p.rang && !twin) saleBell(p.contact, r.sale);
       if (onScreen(p)) await pollChat();
       refreshList();
     } catch (e) {
+      if (p.delivery && !p.rang) rang.delete(p.contact);
+      if (p.rang) unring(p);   // it rang with Enter, but nothing went out: a retry that works rings
       p.status = 'failed'; p.error = e.message; p.unsure = !(e.status >= 400 && e.status < 500) && !/^not sent/.test(e.message); p.live = false;
       if (outbox.includes(p)) keep(p);
       outboxChanged();
@@ -3741,6 +4013,7 @@
     if (!S.sounds) return;
     try {
       audioCtx = audioCtx || new AudioContext();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       const t0 = audioCtx.currentTime;
       const note = (f, at, len, vol, type = 'sine') => {
         const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -3752,6 +4025,27 @@
       [[1046.5, 0.13], [2093, 0.05], [2637, 0.03], [3520, 0.02]].forEach(([f, v]) => note(f, 0, 1.4, v)); // the strike
       [[1318.5, 0.18], [1568, 0.30], [2093, 0.42]].forEach(([f, at]) => note(f, at, 0.7, 0.08, 'triangle')); // the flourish
     } catch (e) { /* no sound */ }
+  }
+  // The bell rings with Enter, not when the server is done sending: the chat's answer says whether a sale is waiting for its
+  // account (sale_armed), and this is how the server recognises the account in a message (desk.is_delivery: keep the two the
+  // same). When the page did not know, the answer of `send` rings it as before; p.rang keeps it to once.
+  const DELIVERY_RE = /teshrij\.xyz\/\?id=[0-9a-f-]{36}|code\.ostories\.me\/\?subscription=|open\.anghami\.com\/|password\*?\s*:|\*expiry\*\s*:|\*link\*\s*:|\*e-?mail\*\s*:/i;
+  // customer -> when an answer about them can be trusted again: never while the message that rang is on its way
+  const rang = new Map();
+  function ringNow(p, a) {
+    if (!DELIVERY_RE.test(p.text)) return;
+    const armed = a.armed;
+    p.delivery = true; a.armed = null; rang.set(a.contact, Infinity);   // until it is answered nobody else rings
+    if (armed) { p.rang = true; saleBell(a.contact, armed); }
+    const hit = chatCache.get(a.contact); if (hit) delete hit.armed;
+  }
+  function unring(p) { p.rang = false; rang.delete(p.contact); const pop = $('#salePop'); if (pop) pop.remove(); }
+  // An account was just pasted: ask now whether its sale is waiting, so the answer is here before Enter.
+  function askArmed(text) {
+    const a = S.active;
+    if (!a || a.armed || !DELIVERY_RE.test(text) || Date.now() - (a.armedAsk || 0) < 1500) return;
+    a.armedAsk = Date.now();
+    pollChat();
   }
   const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
   function saleBell(contact, sale) {
@@ -3856,10 +4150,13 @@
   const detailsOn = () => (wide() ? S.details : S.detailsNarrow);
   function toggleDetails() {
     if (wide()) { S.details = !S.details; store('desk_details2', S.details); } else S.detailsNarrow = !S.detailsNarrow;
+    const box = $('#msgs'), low = box && box._stick;
     renderHead();
     renderDetails();
+    if (low) { box.scrollTop = box.scrollHeight; requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; }); }
   }
   async function loadCustomer(contact) {
+    if (S.active && S.active.contact === contact) S.active.custAsked = true;
     if (/^(ig|tt)_/.test(contact)) return;
     try {
       const ctx = await api.call('customer', { contact });
@@ -3870,6 +4167,7 @@
   function renderDetails() {
     const pane = $('#details');
     if (!S.active || !S.active.data || !detailsOn()) { pane.hidden = true; pane._k = null; return; }
+    if (!S.active.custAsked) loadCustomer(S.active.contact);
     pane.hidden = false;
     const d = S.active.data;
     const c = d.conv;
@@ -4114,6 +4412,8 @@
       clearTimeout(qTimer);
       qTimer = setTimeout(() => { S.q = e.target.value.trim(); refreshList(true); }, 250);
     });
+    // Esc or the small x empties the box without an 'input' event in Chrome: the list must follow
+    $('#search').addEventListener('search', (e) => { if (!e.target.value && S.q) { clearTimeout(qTimer); S.q = ''; refreshList(true); } });
     const list = $('#list');
     // one listener for every row (rows are reused across polls)
     list.addEventListener('click', (e) => { const r = e.target.closest('.row'); if (r && r.dataset.contact) openChat(r.dataset.contact); });
@@ -4144,13 +4444,28 @@
     // waiting timers / "x min left" (both re-render only when their minute changed)
     setInterval(() => { if (S.active && S.active.data && !document.hidden) { renderHead(); renderSysbar(); } }, 30000);
     document.addEventListener('keydown', onKey);
+    // the sound is started with the first key or click, so the bell itself never waits for it
+    const wakeSound = () => { if (!S.sounds) return; try { audioCtx = audioCtx || new AudioContext(); if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {}); } catch (e) { /* no sound */ } };
+    for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, wakeSound, { once: true, capture: true });
+    // resting on a row for a moment fetches that chat ahead of the click
+    let restT = null;
+    list.addEventListener('pointerover', (e) => {
+      clearTimeout(restT);
+      const r = e.pointerType !== 'touch' && e.target.closest && e.target.closest('.row');
+      if (r && r.dataset.contact) restT = setTimeout(() => { if (Date.now() - S.listScrollAt > 300) prefetchChat(r.dataset.contact); }, 200);
+    });
+    list.addEventListener('pointerleave', () => clearTimeout(restT));
   }
 
   function moveChat(dir) {
     const L = ordered();
     if (!L.length) return;
-    const i = S.active ? L.findIndex((x) => x.contact === S.active.contact) : -1;
-    const next = L[Math.max(0, Math.min(L.length - 1, i < 0 ? 0 : i + dir))];
+    let i = S.active ? L.findIndex((x) => x.contact === S.active.contact) : -1, step = dir;
+    if (!S.active && leftAt && leftAt.key === listKey() && leftAt.i >= 0) {
+      i = L.findIndex((x) => x.contact === leftAt.contact);
+      if (i < 0) { i = leftAt.i; step = dir > 0 ? 0 : -1; }   // it left the list: its place now holds the next one
+    }
+    const next = L[Math.max(0, Math.min(L.length - 1, i < 0 ? 0 : i + step))];
     if (next) { openChat(next.contact); scrollRowIntoView(next.contact); }
   }
   function focusSearch() { const el = $('#search'); el.focus(); el.select(); }
@@ -4208,7 +4523,7 @@
       case 'Home': if (S.active) { e.preventDefault(); histHome(); } return;
       case 'k': case 'ArrowUp': e.preventDefault(); moveChat(-1); return;
       case 'Tab': e.preventDefault(); moveChat(e.shiftKey ? -1 : 1); return;
-      case 'Enter': if (pending) { e.preventDefault(); flushPending(); return; } if (S.active) { e.preventDefault(); focusReply(); } return;
+      case 'Enter': if (S.active) { e.preventDefault(); focusReply(); } return;   // also while the undo bar shows: the next chat is what is on screen
       case 'r': case 'R': if (S.active) { e.preventDefault(); focusReply(); } return;
       // a held key repeats: only the first press solves
       case 'v': case 'V': if (S.active) { e.preventDefault(); if (!e.repeat) completeChat(); } return;
