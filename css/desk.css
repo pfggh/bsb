@@ -1664,14 +1664,14 @@ p.md-none + .md-open { margin-top: 14px; }
 @keyframes undoCheck { from { margin-left: 0; } to { margin-left: 65%; } }
 @media (prefers-reduced-motion: reduce) { .undo-progress i.checking { animation: none; width: 100%; opacity: .5; } }
 /* the toasts stack above the undo bar while both show */
-body:has(.undo) .toasts { bottom: 116px; }
+body:has(.undo) .toasts { bottom: 48px; }
 .update-bar { left: var(--note-x); top: 10px; bottom: auto; width: var(--note-w); flex-wrap: wrap; justify-content: center; font-size: 13px; }
 @media (max-width: 760px) {
   :root { --note-x: 50%; --note-w: calc(100% - 24px); }
   .toasts { top: 10px; bottom: auto; }
   body:has(.undo) .toasts { bottom: auto; }
   .undo { top: 10px; bottom: auto; }
-  body:has(.undo) .toasts { top: 118px; }
+  body:has(.undo) .toasts { top: 48px; }
 }
 
 /* chat rows: two lines for most chats (the Sales tag and the "scheduled" clock moved onto the preview line) */
@@ -2024,3 +2024,64 @@ body:has(.undo) .toasts { bottom: 116px; }
 .lo-warn { border: 2px solid var(--danger); }
 .lo-warn input { font-size: 20px; letter-spacing: .3em; text-align: center; height: 44px; }
 .lo-warn .btn.danger:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* =====================================================================================
+   2026-12-23 smooth pass
+   ===================================================================================== */
+/* small notifications: one quiet line at the bottom of the chat list */
+.toasts { bottom: 8px; gap: 4px; }
+.toast { padding: 4px 10px; border-radius: 8px; font-size: 12px; line-height: 1.35; box-shadow: var(--shadow-sm); pointer-events: auto; cursor: default;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; transition: opacity .2s, transform .2s; }
+.toast.error { -webkit-line-clamp: 2; }
+.toast.toast-open { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; }
+.toast.toast-open > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.toast.toast-open .btn { flex: none; min-height: 0; height: 24px; padding: 0 8px; font-size: 12px; }
+.toast.thanks { display: grid; gap: 0; padding: 5px 10px; font-size: 12px; }
+.toast.thanks .thx-q { -webkit-line-clamp: 1; }
+.toast.thanks .thx-by { font-size: 11px; }
+.undo { bottom: 8px; border-radius: 9px; box-shadow: var(--shadow-sm); }
+.undo-bar { gap: 6px; padding: 3px 4px 3px 10px; }
+.undo-text { font-size: 12px; line-height: 1.3; }
+.undo-text > div:first-child { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.undo-sub { display: none; }
+.undo-btns { display: flex; gap: 2px; }
+.undo .undo-btns .btn { min-height: 0; height: 24px; padding: 0 7px; font-size: 12px; gap: 5px; border-color: transparent; background: transparent; box-shadow: none; }
+.undo .undo-btns .btn:hover { background: var(--hover); }
+.undo .undo-btns kbd { font-size: 10px; }
+.undo-progress { height: 2px; }
+/* pointing at the bar opens it: the whole message that is about to be sent, and why */
+.undo:hover .undo-text > div:first-child { white-space: normal; }
+.undo:hover .undo-sub { display: block; font-size: 11.5px; }
+@media (max-width: 760px) { .toasts, .undo { bottom: auto; } }
+
+/* a chat that is not complete yet is covered (js gate): laid out, so its photos load, but not shown */
+.chat-pane.loading .msgs > * { visibility: hidden; }
+.chat-wait { display: none; height: 0; z-index: 5; }
+.chat-pane.loading .chat-wait { display: block; }
+.chat-wait > div { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 6% 16px; display: flex; flex-direction: column; gap: 10px; }
+.chat-wait i { height: 38px; width: 46%; border-radius: 10px; background: var(--panel); opacity: .55; }
+.chat-wait i.out { align-self: flex-end; width: 38%; background: var(--bubble-out); }
+.chat-wait i:nth-child(3n) { width: 30%; }
+.chat-wait p { align-self: center; margin: 0; font-size: 12.5px; color: var(--text-2); }
+.chat-wait p:empty { display: none; }
+.row-wait { position: relative; height: 64px; list-style: none; }
+.row-wait i, .row-wait b, .row-wait span { position: absolute; background: var(--hover); border-radius: 7px; }
+.row-wait i { left: 16px; top: 9px; width: 46px; height: 46px; border-radius: 50%; }
+.row-wait b { left: 74px; top: 15px; width: 34%; height: 12px; }
+.row-wait span { left: 74px; top: 38px; width: 56%; height: 10px; }
+/* placeholders only when it takes a moment: a chat that is ready never flashes */
+.chat-wait > div, .row-wait { animation: waitIn .18s linear .16s backwards; }
+@keyframes waitIn { from { opacity: 0; } to { opacity: 1; } }
+/* one height for the system bar, whatever the chat: Solve and Unread stay under the same pointer */
+@container (min-width: 700px) {
+  .sysbar { min-height: 43px; box-sizing: border-box; }
+  .sysbar .sys-left { flex: none; }
+  .sysbar .sys-right { flex: 1 1 0; min-width: 0; justify-content: flex-end; flex-wrap: nowrap; overflow: hidden; }
+  .sysbar .v-hint { min-width: 0; }
+  .sysbar .v-hint > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+.stop-warn:focus { outline: none; }
+@supports (field-sizing: content) { #reply { field-sizing: content; max-height: 180px; } }
+.toast.error .btn { color: var(--danger); background: #fff; border-color: transparent; }
+.undo.says .undo-text > div:first-child { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.undo.says:hover .undo-text > div:first-child { -webkit-line-clamp: 8; }
