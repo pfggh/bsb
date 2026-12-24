@@ -22,8 +22,10 @@
   const FINAL = new Set(['confirmed', 'claimed', 'not_found', 'wrong_number', 'old', 'ambiguous', 'anghami']);
   let timer = null, timerAt = 0, busy = false, fails = 0;
 
-  const isImage = (m) => /^image/i.test(String(m.media_type || ''));
-  const isW2W = (m) => !!m && m.dir !== 'Outgoing' && (RE.test(String(m.text || '')) || isImage(m));
+  const isImage = (m) => /^(instagram_|tiktok_)?image/i.test(String(m.media_type || ''));
+  // a forwarded notice whose first words were cut off: the server checks it by its note
+  const CUT = /Note:[^\n]+\n[^\n]*whish\.money\/\S*activities/i;
+  const isW2W = (m) => !!m && m.dir !== 'Outgoing' && (RE.test(String(m.text || '')) || CUT.test(String(m.text || '')) || isImage(m));
   const token = () => { try { return localStorage.getItem('desk_token') || ''; } catch (e) { return ''; } };
 
   function money(s) {
@@ -107,14 +109,54 @@
       b.title = 'No transfer with this name reached the Whish phone around this time';
       b.append(el('span', 'w2w-ico', '!'), el('span', 'w2w-txt', 'Payment not found! ask for screenshot'));
     } else if (st === 'offline') {
-      b.title = 'The Whish phone has not checked in for hours, so this cannot be verified yet';
-      b.append(el('span', 'w2w-ico', '?'), el('span', 'w2w-txt', 'Can’t check: Whish phone offline'));
+      b.title = 'The Whish phone is not passing payments to us, so the desk cannot say whether this one arrived. Open the Whish app to check.';
+      b.append(el('span', 'w2w-ico', '?'), el('span', 'w2w-txt', offText(s)));
     } else {
       b.title = 'Looking for this transfer on the Whish phone';
       const dots = el('span', 'w2w-dots');
       dots.append(el('i'), el('i'), el('i'));
       b.append(el('span', 'w2w-coin', '$'), el('span', 'w2w-txt', 'Checking'), dots);
     }
+  }
+
+  // "offline" = the listener was blind around this payment (since / until come from the server)
+  function clock(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const t = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hourCycle: 'h12' });
+    return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${t}`;
+  }
+  function offText(s) {
+    const a = s && s.since ? clock(s.since) : '', z = s && s.until ? clock(s.until) : '';
+    if (a && z) return `Can’t check: Whish listener was down ${a} to ${z}. Check the Whish app`;
+    return a ? `Can’t check: Whish listener not reporting since ${a}. Check the Whish app` : 'Can’t check: Whish phone offline. Check the Whish app';
+  }
+
+  // One bar on top of the page while the listener is blind now. It is fed by the chat list (c.pay) and open chats.
+  const down = new Map();        // message id -> { since, at } of payments the server says fall in an OPEN blind period
+  let bar = null, barShut = '';
+  function track(id, p) {
+    if (p.status === 'offline' && p.open === true && p.since) down.set(String(id), { since: p.since, at: Date.parse(p.at || '') || Date.now() });
+    else {
+      down.delete(String(id));
+      // a payment confirmed after the blind period began, or the period got an end: it is over
+      const t = p.status === 'confirmed' && p.paid_at ? Date.parse(p.paid_at) : p.status === 'offline' && p.until ? Date.parse(p.until) : NaN;
+      if (t) for (const [k, v] of down) if (Date.parse(v.since) < t) down.delete(k);
+    }
+    drawBar();
+  }
+  function drawBar() {
+    for (const [k, v] of down) if (Date.now() - v.at > 6 * 3600e3) down.delete(k);
+    const since = [...down.values()].map((v) => v.since).sort().pop() || '';
+    if (!since || since === barShut) { if (bar) { bar.remove(); bar = null; } return; }
+    const text = `Whish listener is not reporting since ${clock(since)}. Check payments in the Whish app.`;
+    if (bar && bar.dataset.t === text) return;
+    if (bar) bar.remove();
+    bar = el('div', 'w2w-bar'); bar.dataset.t = text; bar.setAttribute('role', 'alert');
+    const x = el('button', 'w2w-bar-x', 'Hide'); x.type = 'button';
+    x.addEventListener('click', () => { barShut = since; drawBar(); });
+    bar.append(el('span', null, text), x);
+    document.body.prepend(bar);
   }
 
   function repaint(id) {
@@ -156,8 +198,8 @@
     for (const [id, set] of els) {
       if (![...set].some((b) => b.isConnected || !b.dataset.mounted)) { els.delete(id); continue; }
       const s = state.get(id);
-      if (!s || s.status === 'checking' || s.status === 'offline' || s.status === 'reading'
-          || (s.status === 'not_found' && now - s.at > SLOW_MS)) out.push(id);
+      if (!s || s.status === 'checking' || s.status === 'reading'
+          || ((s.status === 'not_found' || s.status === 'offline') && now - s.at > SLOW_MS)) out.push(id);
     }
     return out.slice(0, 100);
   }
@@ -176,7 +218,7 @@
     if (busy) return schedule(1000);
     const ids = due();
     if (!ids.length) {
-      if ([...state.values()].some((s) => s.status === 'not_found')) schedule(SLOW_MS);
+      if ([...state.values()].some((s) => s.status === 'not_found' || s.status === 'offline')) schedule(SLOW_MS);
       return;
     }
     const t = token();
@@ -195,6 +237,7 @@
       for (const id of ids) {
         const s = d.s && d.s[id];
         state.set(id, s ? { ...s, at: now } : { status: 'none', at: now });
+        if (s) track(id, s);
         repaint(id);
       }
     } catch (e) {
@@ -202,7 +245,7 @@
     } finally {
       busy = false;
     }
-    const waiting = [...els.keys()].some((id) => { const s = state.get(id); return !s || ['checking', 'offline', 'reading'].includes(s.status); });
+    const waiting = [...els.keys()].some((id) => { const s = state.get(id); return !s || ['checking', 'reading'].includes(s.status); });
     schedule(waiting ? Math.min(FAST_MS * 2 ** Math.min(fails, 4), 60000) : SLOW_MS);
   }
 
@@ -215,6 +258,7 @@
     wrong_number: ['w2wc-bad', '!', () => 'Wrong number', 'The receipt shows another receiver number'],
     old: ['w2wc-warn', '?', () => 'Old receipt', 'The receipt is from an earlier payment'],
     ambiguous: ['w2wc-warn', '?', () => 'Check Whish', 'Several payments with this amount came in'],
+    offline: ['w2wc-warn', '?', () => 'Check in Whish app', 'The Whish listener was not reporting when this payment was sent, so it could not be checked'],
   };
   function chip(p) {
     const d = p && CHIP[p.status];
@@ -224,7 +268,10 @@
     c.append(el('span', 'w2wc-ico', d[1]), el('span', null, d[2](p)));
     return c;
   }
-  const chipKey = (p) => (p && CHIP[p.status] ? `${p.status}|${p.amount ?? ''}|${p.id ?? ''}` : '');
+  const chipKey = (p) => {
+    if (p && p.id && !C.demo) track(p.id, p);   // called for every chat on every list refresh
+    return p && CHIP[p.status] ? `${p.status}|${p.amount ?? ''}|${p.id ?? ''}` : '';
+  };
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(40); });
   window.DeskWhish = Object.freeze({ badge, isW2W, chip, chipKey });

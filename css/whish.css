@@ -118,3 +118,13 @@
 @media (prefers-reduced-motion: no-preference) {
   .w2wc { animation: w2wIn var(--m-dur, .28s) var(--m-spring, cubic-bezier(.34, 1.56, .64, 1)) both; }
 }
+
+/* The listener is blind: one amber strip above the desk for everybody, until it reports again or is hidden.
+   In the page flow, so it never covers the reply box. */
+.w2w-bar {
+  flex: none; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px;
+  font: 600 13px/1.35 var(--font); color: #3d2700; background: #ffd27a; border-bottom: 1px solid #d18a00;
+}
+.w2w-bar-x { flex: none; border: 0; border-radius: 8px; padding: 5px 10px; font: inherit; color: inherit; background: rgba(61, 39, 0, .12); cursor: pointer; }
+body:has(> .w2w-bar) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+body:has(> .w2w-bar) > .app { flex: 1 1 0; height: auto; min-height: 0; width: 100%; }
