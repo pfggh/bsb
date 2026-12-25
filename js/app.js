@@ -553,6 +553,7 @@
     }
     if (S.listLoading && !S.chats.length && !S.listErr) { S.listErr = S.me ? null : 'no connection'; renderList(); }
     outboxNotice();
+    if (window.DeskDrafts) window.DeskDrafts.start({ h, icon, toast, now, open: (c) => { openChat(c); scrollRowIntoView(c); }, redraw: () => { if (S.chats.length) renderList(); } });   // AI drafts (js/drafts.js)
     const m = location.hash.match(/^#c=([0-9a-z_]+)$/i);
     if (m) openChat(m[1]);
     window.addEventListener('hashchange', () => { const x = location.hash.match(/^#c=([0-9a-z_]+)$/i); if (x) openChat(x[1]); });
@@ -1029,7 +1030,7 @@
     const late = unsolved && c.sys.kind === 'support' && c.last_in_at && now() - Date.parse(c.last_in_at) > LATE_MS;
     return JSON.stringify([unsolved, c.name, c.handle, c.channel, c.line, c.last_at, c.last_dir, c.last_by, c.last_text, c.unread, c.unread_n,
       c.sys && c.sys.kind, c.sys && c.sys.status, c.labels, c.last_in_at, listTime(c.last_at), !!late, S.metaVer, S.me && S.me.name, !!c.scheduled, c.fu_alert || '', heldBy(c) || '', c.sys && c.sys.hold ? c.sys.hold.reason || '' : '', v6Key(c), failedCount(c.contact),
-      window.DeskWhish ? window.DeskWhish.chipKey(c.pay) : '']);
+      window.DeskWhish ? window.DeskWhish.chipKey(c.pay) : '', window.DeskDrafts ? window.DeskDrafts.markKey(c.contact) : '']);
   }
   // An admin sent this chat back and nobody has replied to the customer since.
   function heldBy(c) {
@@ -1050,6 +1051,7 @@
           h('span', { class: 'row-time', title: fmtFull.format(new Date(c.last_at)) }, listTime(c.last_at))),
         h('div', { class: 'row-mid' }, preview(c), hereChip(c.contact),
           window.DeskWhish ? window.DeskWhish.chip(c.pay) : null,
+          window.DeskDrafts ? window.DeskDrafts.mark(c.contact) : null,
           thanked(c) ? h('span', { class: 'row-heart', title: 'The customer said thanks', 'aria-label': 'The customer said thanks' }, '❤️') : null,
           c.scheduled ? h('span', { class: 'row-sched', title: 'An automatic follow-up is scheduled for this chat', 'aria-label': 'Message scheduled' }, icon('clock', 'xs')) : null,
           sb, rowDot(c)),
@@ -1293,6 +1295,7 @@
     history.replaceState(null, '', `#c=${contact}`);
     markActiveRow(contact);
     renderChatSkeleton(S.chats.find((x) => x.contact === contact));
+    if (window.DeskDrafts) window.DeskDrafts.opened(contact);
     showChatPane();
     hydrate(contact);
     adopt(a);        // seen or fetched ahead: its messages are here already
@@ -1469,6 +1472,7 @@
     S.nav = (S.nav || 0) + 1;
     S.active = null;
     DeskApi.setChat(null);
+    if (window.DeskDrafts) window.DeskDrafts.closed();
     history.replaceState(null, '', location.pathname + location.search);
     $('#app').classList.remove('chat-open');
     const chat = $('#chat');
