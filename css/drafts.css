@@ -1,0 +1,52 @@
+/* Teshrij Desk — AI drafts (js/drafts.js): the card above the message box, the word in the chat list, the counter and the admin switch */
+.dr-slot { flex: none; display: flex; flex-direction: column; gap: 6px; max-height: min(46%, 400px); padding: 9px 16px 10px; background: var(--panel); border-top: 1px solid var(--border); font-size: 13px; }
+.dr-slot p { margin: 0; overflow-wrap: anywhere; }
+.dr-head { flex: none; display: flex; align-items: center; gap: 8px; }
+.dr-head .dr-min { margin-left: auto; font-size: 12.5px; }
+.dr-tag { padding: 1px 7px; border-radius: 4px; font-size: 11.5px; font-weight: 700; color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.dr-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 6px; align-content: start; }
+/* looks like the message it will become; the dashed line says it is not sent yet */
+.dr-msg { justify-self: start; max-width: 100%; padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--bubble-out); color: var(--bubble-text); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dr-msg.made { background: transparent; color: var(--text-2); font-size: 13px; }
+.dr-link { padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 20%, transparent); font-weight: 600; }
+.dr-slot textarea.dr-edit { min-height: 44px; max-height: 180px; padding: 7px 10px; resize: vertical; font-size: 14px; line-height: 1.4; field-sizing: content; unicode-bidi: plaintext; }
+.dr-fact { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; line-height: 1.4; }
+.dr-fact > span, .dr-hint, .dr-q { color: var(--muted); }
+.dr-hint { font-size: 12.5px; }
+.dr-ok { color: var(--text-2); }
+.dr-no, .dr-err { color: var(--danger); font-weight: 600; }
+.dr-err { flex: none; }
+.dr-slot p.dr-warn { padding: 5px 9px; border-radius: 6px; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.dr-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dr-now { min-width: 104px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dr-slot input.dr-other { flex: 1 1 160px; width: auto; min-width: 0; height: 30px; padding: 4px 10px; }
+.dr-line { display: flex; align-items: flex-start; gap: 8px; max-height: 120px; overflow-y: auto; }
+.dr-line > p { flex: 1; min-width: 0; padding: 3px 0; }
+.dr-done > svg.i { margin-top: 5px; color: var(--accent); }
+
+/* chat list */
+.dr-mark { flex: none; }
+.dr-mark.note { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.dr-mark.bad { color: #fff; background: #d42a20; }
+.dr-ctx { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.dr-ctx > .ctx-bar { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.dr-count { flex: none; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.dr-count:hover { background: var(--active); }
+
+/* the admin switch */
+.dr-bar { display: grid; gap: 7px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); font-size: 12.5px; }
+.dr-bar p { margin: 0; }
+.dr-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dr-row > span { color: var(--text-2); }
+.dr-seg { flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
+.dr-seg button { height: 26px; padding: 0 11px; border: 0; background: var(--panel); color: var(--text-2); font-size: 12.5px; font-weight: 600; }
+.dr-seg button + button { border-left: 1px solid var(--border-strong); }
+.dr-seg button.on { background: var(--accent); color: var(--on-accent); }
+.dr-ask { display: grid; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.dr-status { color: var(--text-2); }
+
+@media (max-width: 760px) {
+  .dr-slot { padding: 8px 10px 9px; }
+  .dr-foot .btn.sm { height: 36px; }
+  .dr-slot textarea.dr-edit, .dr-slot input.dr-other { font-size: 16px; }   /* smaller text makes a phone zoom in */
+}
