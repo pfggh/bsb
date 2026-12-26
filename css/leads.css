@@ -1,5 +1,6 @@
-/* Leads & ads v2 (admins only): js/leads.js. Lives on the team-screen overlay and its tokens; own la- prefix.
-   One ledger: the three tables share one set of columns, so a figure sits under the same heading all the way down. */
+/* Leads & ads v3 (admins only): js/leads.js. Lives on the team-screen overlay and its tokens; own la- prefix.
+   Two views: TikTok's report (twelve figures under TikTok's own headings) and our own count (one ledger: its three
+   tables share one set of columns, so a figure sits under the same heading all the way down). */
 .la-screen {
   --la-good: var(--tm-good); --la-good-soft: var(--tm-good-soft); --la-bad: var(--tm-crit); --la-bad-soft: var(--tm-crit-soft);
   --la-warn: var(--tm-warn); --la-warn-soft: var(--tm-warn-soft);
@@ -16,6 +17,7 @@
 .la-head-1 { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; max-width: 1240px; margin: 0 auto; }
 .la-head-1 h2 { margin: 0; font-size: 18px; font-weight: 600; flex: 1; min-width: 120px; }
 .la-periods { display: flex; gap: 2px; }
+.la-views { display: flex; gap: 2px; padding-right: 14px; border-right: 1px solid var(--border-strong); }
 .la-head-2 { max-width: 1240px; margin: 4px auto 0; display: flex; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); }
 .la-stale { color: var(--la-warn); font-weight: 500; }
 .la-refresh svg { width: 18px; height: 18px; }
@@ -178,6 +180,23 @@ details[open] > .la-fold .la-fold-i { transform: none; }
 .la-tip { max-width: 280px; }
 .la-tip[hidden] { display: none; }
 
+/* TikTok's report: total, campaigns, ads and days share twelve columns */
+.la-t-tk th, .la-t-tk td { padding-left: 8px; padding-right: 8px; }
+.la-col-tk-spend { width: 96px; } .la-col-tk-impressions { width: 104px; } .la-col-tk-clicks { width: 72px; } .la-col-tk-ctr { width: 68px; }
+.la-col-tk-cpc { width: 64px; } .la-col-tk-cpm { width: 64px; } .la-col-tk-conversions { width: 100px; } .la-col-tk-cost_per_conversion { width: 92px; }
+.la-col-tk-payments { width: 84px; } .la-col-tk-cost_per_payment { width: 88px; } .la-col-tk-payment_value { width: 100px; } .la-col-tk-roas { width: 60px; }
+.la-t-tk th span[data-tip] { cursor: help; }
+.la-sort { border: 0; background: none; padding: 0; text-align: inherit; line-height: inherit; font-weight: inherit; }
+.la-sort:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.la-t-tk th[aria-sort] .la-sort { color: var(--text); font-weight: 600; }
+.la-sort-i { margin-left: 3px; font-size: 9px; }
+.la-tk-total td { padding-top: 12px; padding-bottom: 11px; background: var(--panel-2); }
+.la-tk-total .la-v, .la-tk-total .la-dash { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.la-screen .la-ev { font-size: 11.5px; line-height: 1.35; color: var(--muted); white-space: normal; text-align: right; }
+.la-t tr.is-deleted .la-aname b { color: var(--text-2); font-weight: 500; }
+.la-t-tkdays td { padding-top: 7px; padding-bottom: 7px; }
+.la-t-tkdays .la-fname { font-variant-numeric: tabular-nums; }
+
 /* narrower laptops: tighter columns */
 @media (max-width: 1260px) {
   .la-screen { --la-w-verdict: 190px; --la-w-spend: 96px; --la-w-chats: 72px; --la-w-wrote: 66px; --la-w-buyers: 124px; --la-w-money: 88px; --la-w-cost: 96px; --la-w-back: 76px; }
@@ -207,7 +226,26 @@ details[open] > .la-fold .la-fold-i { transform: none; }
   .la-num { padding: 2px 5px; margin: -2px 0 -2px -5px; }
   .la-aname b { -webkit-line-clamp: 3; }
 }
+/* twelve columns need the width: under 1260px TikTok's tables stack the same way */
+@media (max-width: 1260px) {
+  .la-t-tk, .la-t-tk tbody, .la-t-tk td { display: block; }
+  .la-t-tk thead, .la-t-tk colgroup { display: none; }
+  .la-t-tk tr.la-r { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px 14px; padding: 13px 16px 14px; border-top: 1px solid var(--border); }
+  .la-t-tk tbody tr:first-child { border-top: 0; }
+  .la-t-tk td, .la-t-tk td:first-child, .la-t-tk td:last-child { padding: 0; border: 0; }
+  .la-t-tk td.la-c-name { grid-column: 1 / -1; }
+  .la-t-tk td.la-n { text-align: left; }
+  .la-t-tk td.la-n > * { margin-left: 0; }
+  .la-t-tk td.la-n[data-l]::before { content: attr(data-l); display: block; font-size: 11.5px; color: var(--muted); font-weight: 400; margin-bottom: 1px; }
+  .la-t-tk tr.la-tk-total { background: var(--panel-2); }
+  .la-tk-total td { background: none; }
+  .la-screen .la-ev { text-align: left; }
+  .la-t-tkdays tr.la-r { padding-top: 10px; padding-bottom: 10px; }
+}
 @media (max-width: 760px) {
+  .la-views { order: 2; width: 100%; padding-right: 0; border-right: 0; }
+  .la-views .tm-tab { flex: 1; justify-content: center; padding: 0 6px; }
+  .la-t.la-t-tk tr.la-r { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; padding: 12px 14px 13px; }   /* delivery · prices · conversions · payments, three to a line */
   .la-head { padding: 8px 12px; }
   .la-head-1 { gap: 8px; }
   .la-head-1 h2 { font-size: 17px; min-width: 0; }

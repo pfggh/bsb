@@ -1,6 +1,8 @@
-// js/leads.js — Leads & ads v2 (admins only). Opened from the sidebar; data from the leads_ads edge function (op report2).
-// ONE screen: what needs you, the three platforms, every ad, the sources without ads, two sentences, and the people
-// behind any number (they open the chat in the desk). Nothing else.
+// js/leads.js — Leads & ads v3 (admins only). Opened from the sidebar; data from the leads_ads edge function (op report2).
+// Two views of the same period:
+//   TikTok’s report (default) — what TikTok itself reports, in TikTok’s words: total, campaigns, ads, days (`reported`).
+//   Our own count — what we count from the chats and sales in the desk: the three platforms, every ad, the sources
+//   without ads, two sentences, and the people behind any number (they open the chat in the desk).
 (function () {
   'use strict';
   const C = window.DESK || {}, POLL_MS = 120000, TZ = 'Asia/Beirut', LS = 'la_state_v2';
@@ -15,19 +17,41 @@
   const AD_STATUS = { rejected: 'Rejected', paused: 'Paused', off: 'Off' };
   const ONLY = { wrote: 'who wrote', buyers: 'who bought', waiting: 'waiting for a person' };
   // the same seven figures everywhere; `s` is the short name used when rows stack on a phone
+  const VIEWS = [['tiktok', 'TikTok’s report', 'T'], ['own', 'Our own count', 'O']];
+  // TikTok's own figures under TikTok's own names: [key, heading, short name when rows stack, what it is]
+  const TK = [
+    ['spend', 'Spent', 'Spent', 'What TikTok charged. Ads Manager calls it Cost.'],
+    ['impressions', 'Impressions', 'Impressions', 'How many times the ads were shown.'],
+    ['clicks', 'Clicks', 'Clicks', 'Taps on an ad that lead to our page.'],
+    ['ctr', 'CTR', 'CTR', 'Clicks out of every 100 impressions.'],
+    ['cpc', 'CPC', 'CPC', 'Spent divided by clicks.'],
+    ['cpm', 'CPM', 'CPM', 'What 1,000 impressions cost.'],
+    ['conversions', 'Conversions', 'Conversions', 'How often the event an ad is set to get happened, as TikTok counts it.'],
+    ['cost_per_conversion', 'Cost per conversion', 'Per conversion', 'Spent divided by conversions. Ads Manager calls it CPA.'],
+    ['payments', 'Payments', 'Payments', 'Complete payment events that TikTok credits to the ads.'],
+    ['cost_per_payment', 'Cost per payment', 'Per payment', 'Spent divided by payments.'],
+    ['payment_value', 'Payment value', 'Value', 'The sale amounts sent to TikTok with those payments.'],
+    ['roas', 'ROAS', 'ROAS', 'Payment value for every $1 spent.'],
+  ];
+  const TK_NIL = { ctr: 'No impressions', cpm: 'No impressions', cpc: 'No clicks', cost_per_conversion: 'No conversions', cost_per_payment: 'No payments', roas: 'Nothing spent' };
+  const TK_COUNT = new Set(['impressions', 'clicks', 'conversions', 'payments']);
+  const TK_LOW_FIRST = new Set(['cpc', 'cpm', 'cost_per_conversion', 'cost_per_payment']);   // a first click sorts these cheapest first
+  const TK_STATUS = { rejected: 'Rejected', off: 'Off', deleted: 'Deleted' };
   const COLS = [['spend', 'Spent', 'Spent'], ['chats', 'Chats', 'Chats'], ['wrote', 'Wrote', 'Wrote'], ['buyers', 'New customers', 'New customers'],
     ['money', 'Money back', 'Money back'], ['cost', 'Cost per new customer', 'Cost per new'], ['back', 'Back per $1', 'Back per $1']];
 
   const saved = (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}') || {}; } catch (e) { return {}; } })();
   const st = {
     period: PERIODS.some((p) => p[0] === saved.period) ? saved.period : '7d',
+    view: saved.view === 'own' ? 'own' : 'tiktok',
+    tkSort: { key: 'spend', dir: -1 }, tkAll: false, tkDaysAll: false,
     data: null, sig: '', error: '', stale: '', loading: false, loadedAt: 0,
     showOff: false, help: false,
     spend: null,            // {ad_key, usd, from, to, busy, error}
     ppl: { open: false, filter: {}, q: '', rows: [], total: 0, loading: false, error: '', cur: -1, key: '' },
     scroll: 0,
   };
-  function persist() { try { localStorage.setItem(LS, JSON.stringify({ period: st.period })); } catch (e) { /* private mode */ } }
+  function persist() { try { localStorage.setItem(LS, JSON.stringify({ period: st.period, view: st.view })); } catch (e) { /* private mode */ } }
 
   // ---------- tiny DOM helper (own copy: flattens any depth, skips null/false)
   function h(tag, attrs, ...kids) {
@@ -57,6 +81,7 @@
     if (a >= 100 || Math.abs(a - Math.round(a)) < 0.005) return sign + '$' + nf.format(Math.round(a));
     return sign + '$' + a.toFixed(2);
   }
+  function usd2(x) { x = num(x); if (x == null) return '–'; return (x < 0 ? '-' : '') + '$' + Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }   // to the cent, as TikTok shows it
   function cost(x) { x = num(x); if (x == null) return '–'; return x >= 20 ? '$' + nf.format(Math.round(x)) : '$' + x.toFixed(2); }
   function back(x) { x = num(x); return x == null ? '–' : '$' + x.toFixed(2); }
   function mins(m) {
@@ -69,6 +94,7 @@
   }
   const fTime = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hourCycle: 'h12' });
   const fDay = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
+  const fWd = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short' });
   const fKey = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
   function clock(iso) { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? fTime.format(d).replace(/\s?([ap])m/i, ' $1m').toLowerCase() : '–'; }
   function dayName(key) { const d = key ? new Date(String(key).slice(0, 10) + 'T12:00:00Z') : null; return d && !isNaN(d) ? fDay.format(d) : '–'; }
@@ -229,6 +255,9 @@
       h('div', { class: 'la-head-1' },
         h('button', { class: 'btn sm', type: 'button', onclick: () => close(false), 'aria-label': 'Back to chats' }, ic('back'), h('span', { class: 'la-hide-s' }, 'Back to chats'), h('kbd', { class: 'la-hide-s' }, 'Esc')),
         h('h2', null, 'Leads & ads'),
+        h('div', { class: 'la-views', role: 'group', 'aria-label': 'Whose numbers' },
+          VIEWS.map(([k, l, key]) => h('button', { class: 'tm-tab' + (st.view === k ? ' on' : ''), type: 'button', 'aria-pressed': String(st.view === k), 'data-view': k,
+            title: `Key ${key}`, onclick: () => setView(k) }, l))),
         h('div', { class: 'la-periods', role: 'group', 'aria-label': 'Period' },
           PERIODS.map(([k, l, key]) => h('button', { class: 'tm-tab' + (st.period === k ? ' on' : ''), type: 'button', 'aria-pressed': String(st.period === k),
             title: `Key ${key}`, onclick: () => setPeriod(k) }, l))),
@@ -237,7 +266,7 @@
         p.from ? h('span', null, range(p.from, p.to), prevFrom ? h('span', { class: 'la-muted la-hide-s' }, `, changes are against ${range(prevFrom, prevTo)}`) : null) : h('span', null, ''),
         st.stale ? h('span', { class: 'la-stale', role: 'status', title: st.stale }, 'Could not refresh', h('span', { class: 'la-hide-s' }, '; showing the numbers from ' + clock(new Date(st.loadedAt).toISOString())),
           ' ', h('button', { class: 'la-link', type: 'button', onclick: () => { st.sig = ''; load(true); } }, 'Retry'))
-          : f.stale === true && !arr(D().needs).some((n) => n && n.key === 'stale') ? h('span', { class: 'la-stale' }, 'Ad spend may be behind')
+          : f.stale === true && !arr(D().needs).some((n) => n && n.key === 'stale') ? h('span', { class: 'la-stale' }, st.view === 'tiktok' ? 'TikTok’s figures may be behind' : 'Ad spend may be behind')
             : updated ? h('span', { class: 'la-muted la-upd' }, updated) : null));
   }
 
@@ -249,6 +278,7 @@
         h('button', { class: 'btn', type: 'button', 'data-k': 'retry', onclick: () => { st.error = ''; draw(); load(true); } }, 'Retry'));
     }
     if (!st.data) return skeleton();
+    if (st.view === 'tiktok') return rep() ? [needs(), tkTop(), tkAdsSection(), tkDaysSection(), tkAlso(), tkHelp(), footer()] : [needs(), tkMissing(), footer()];
     return [needs(), platformsSection(), adsSection(), freeSection(), sentences(), peopleSection(), helpSection(), footer()];
   }
   function skeleton() {
@@ -276,6 +306,152 @@
     else if (t.kind === 'people') peopleOpen(Object.keys(obj(t.filter)).length ? t.filter : (t.ad_key ? { ad_key: t.ad_key } : {}));
     else if (t.kind === 'meta_spend') openSpend(t.ad_key || '');
     else if (t.kind === 'ad') showAd(t.ad_key);
+  }
+
+  // ---------- TikTok’s report: only what TikTok says (`reported` = ads.reported); nothing of ours is mixed in
+  const rep = () => { const r = D().reported; return r && typeof r === 'object' && !Array.isArray(r) && r.total && typeof r.total === 'object' ? r : null; };
+  const rows = (x) => arr(x).filter((r) => r && typeof r === 'object');
+  const events = (x) => arr(x).filter((e) => e && e.event && num(e.n));
+  function tkFmt(k, x) {
+    x = num(x); if (x == null) return null;
+    if (k === 'spend' || k === 'payment_value') return usd2(x);
+    if (k === 'ctr') return x.toFixed(2) + '%';
+    if (k === 'cpc' || k === 'cpm' || k === 'cost_per_conversion' || k === 'cost_per_payment') return '$' + x.toFixed(2);
+    if (k === 'roas') return x.toFixed(2);
+    return int(x);
+  }
+  // m = one row of TikTok figures; o = {prev: the period before (changes on Spent / Conversions / Payments), ev: a line under Conversions}
+  function tkCells(m, o) {
+    o = o || {}; m = obj(m); const prev = o.prev && typeof o.prev === 'object' ? o.prev : null;
+    return TK.map(([k, , short]) => {
+      const v = num(m[k]), txt = tkFmt(k, v);
+      return td('tk-' + k, short,
+        txt == null ? dash(TK_NIL[k] || 'TikTok did not report it') : h('span', { class: 'la-v' + (!v && TK_COUNT.has(k) ? ' la-zero' : '') + (k === 'roas' && v >= 1 ? ' la-good' : '') }, txt),
+        prev && (k === 'spend' || k === 'conversions' || k === 'payments') ? change(v, prev[k], k === 'spend' ? null : true, k === 'spend' ? usd2 : int) : null,
+        k === 'conversions' && o.ev ? h('span', { class: 'la-ev' }, o.ev) : null);
+    });
+  }
+  function tkColgroup() { return h('colgroup', null, h('col', { class: 'la-col-name' }), TK.map((c) => h('col', { class: 'la-col-tk-' + c[0] }))); }
+  function tkHead(first, sortable) {
+    const s = st.tkSort;
+    return h('thead', null, h('tr', null, h('th', { scope: 'col', class: 'la-c-name' }, first),
+      TK.map(([k, label, , tip]) => {
+        const on = sortable && s.key === k;
+        return h('th', { scope: 'col', class: 'la-n', 'aria-sort': on ? (s.dir < 0 ? 'descending' : 'ascending') : null },
+          sortable ? h('button', { class: 'la-sort', type: 'button', 'data-sort': k, 'data-tip': tip + ' Click to sort the ads by it.', onclick: () => tkSortBy(k) }, label, on ? h('span', { class: 'la-sort-i', 'aria-hidden': 'true' }, s.dir < 0 ? '▼' : '▲') : null)
+            : h('span', { 'data-tip': tip, tabindex: '0' }, label));
+      })));
+  }
+  function tkSortBy(k) {
+    const s = st.tkSort;
+    st.tkSort = s.key === k ? { key: k, dir: -s.dir } : { key: k, dir: TK_LOW_FIRST.has(k) ? 1 : -1 };
+    draw();
+  }
+  const evWords = (list) => events(list).map((e) => `${int(e.n)} ${e.event}`).join(' · ');
+
+  // 1. the total and the campaigns
+  function tkTop() {
+    const R = rep(), T = obj(R.total), camps = rows(R.campaigns);
+    const evs = events(T.conv_events), mixed = evs.length > 1;
+    const body = [h('tr', { class: 'la-r la-tk-total', 'data-tk': 'total' },
+      h('td', { class: 'la-c-name' }, h('div', { class: 'la-pname' }, mark('tiktok'), h('b', null, 'All TikTok ads')),
+        h('div', { class: 'la-asub' }, h('span', { class: 'la-muted' }, num(T.ads) ? `${plural(T.ads, 'ad')} ran ${periodWords()}` : `No ad ran ${periodWords()}`))),
+      tkCells(T, { prev: R.prev, ev: mixed ? evWords(evs) : null }))];
+    for (const c of camps) {
+      const on = num(c.ads_on) || 0, rej = num(c.ads_rejected) || 0;
+      body.push(h('tr', { class: 'la-r' + (on ? '' : ' is-off'), 'data-camp': String(c.id || '') },
+        h('td', { class: 'la-c-name' },
+          h('div', { class: 'la-aname' }, h('b', { dir: 'auto', title: String(c.full_name || c.name || '') }, String(c.name || 'Campaign'))),
+          h('div', { class: 'la-asub' }, h('span', { class: 'la-muted' }, on ? `${plural(on, 'ad')} on now` : 'Not running now'),
+            rej ? h('span', { class: 'la-status s-rejected' }, `${int(rej)} rejected`) : null)),
+        tkCells(c, { ev: mixed ? events(c.conv_events).map((e) => e.event).join(', ') : null })));
+    }
+    return h('section', { class: 'la-sec', id: 'la-tk' },
+      h('h3', { class: 'la-h' }, 'TikTok', h('span', { class: 'la-h-n' }, 'as TikTok reports it' + (evs.length === 1 ? ` · a conversion here is a ${evs[0].event}` : ''))),
+      h('div', { class: 'la-panel' }, h('table', { class: 'la-t la-t-tk' }, tkColgroup(), tkHead('Campaign', false), h('tbody', null, body))));
+  }
+
+  // 2. every ad TikTok delivered in the period
+  function tkAdRow(a, mixed) {
+    const stt = TK_STATUS[a.status] ? a.status : '';
+    const url = /^https?:\/\//i.test(String(a.url || '')) ? a.url : '';
+    const name = String(a.name || a.ad_id || 'Ad');
+    return h('tr', { class: 'la-r' + (stt ? ' is-' + stt : ''), 'data-tkad': String(a.ad_id || '') },
+      h('td', { class: 'la-c-name' },
+        h('div', { class: 'la-aname' }, h('b', { dir: 'auto', title: name }, name),
+          url ? h('a', { class: 'la-ext', href: url, target: '_blank', rel: 'noopener noreferrer', title: 'Open the page this ad leads to', 'aria-label': 'Open the page this ad leads to, in a new tab' }, '↗') : null),
+        h('div', { class: 'la-asub' }, a.campaign ? h('span', { class: 'la-muted', dir: 'auto' }, String(a.campaign)) : null,
+          stt ? h('span', { class: 'la-status s-' + stt }, TK_STATUS[stt]) : null)),
+      tkCells(a, { ev: mixed && a.conv_event ? String(a.conv_event) : null }));
+  }
+  function tkAdsSection() {
+    const R = rep(), s = st.tkSort, mixed = events(obj(R.total).conv_events).length > 1;
+    let ads = rows(R.ads).filter((a) => a.ad_id != null);
+    if (!ads.length) return h('section', { class: 'la-sec', id: 'la-tk-ads' }, h('h3', { class: 'la-h' }, 'Ads'), h('p', { class: 'la-calm' }, `TikTok reports no ad delivered ${periodWords()}.`));
+    if (s.key !== 'spend' || s.dir !== -1) {
+      ads = ads.map((a, i) => [a, i]).sort((x, y) => {   // a missing figure is always last
+        const a = num(x[0][s.key]), b = num(y[0][s.key]);
+        if (a == null || b == null) return a == null && b == null ? x[1] - y[1] : a == null ? 1 : -1;
+        return (a - b) * s.dir || x[1] - y[1];
+      }).map((x) => x[0]);
+    }
+    const shown = st.tkAll ? ads : ads.slice(0, 12), more = ads.length - shown.length;
+    return h('section', { class: 'la-sec', id: 'la-tk-ads' },
+      h('h3', { class: 'la-h' }, 'Ads', h('span', { class: 'la-h-n' }, `${plural(ads.length, 'ad')} delivered ${periodWords()}`)),
+      h('div', { class: 'la-panel' }, h('table', { class: 'la-t la-t-tk la-t-tkads' }, tkColgroup(), tkHead('Ad', true), h('tbody', null, shown.map((a) => tkAdRow(a, mixed)))),
+        more > 0 || (st.tkAll && ads.length > 12) ? h('button', { class: 'la-more', type: 'button', 'data-k': 'tk-more', 'aria-expanded': String(st.tkAll), onclick: () => { st.tkAll = !st.tkAll; draw(); } },
+          st.tkAll ? 'Show only the first 12' : `Show ${int(more)} more`) : null));
+  }
+
+  // 3. day by day, newest first
+  function dayLabel(key) { const d = key ? new Date(String(key).slice(0, 10) + 'T12:00:00Z') : null; return d && !isNaN(d) ? `${fWd.format(d)} ${dayName(key)}` : '–'; }
+  function tkDaysSection() {
+    const R = rep(), days = rows(R.days).filter((d) => d.day).slice().reverse();
+    if (days.length < 2) return null;
+    const today = fKey.format(new Date(nowMs()));
+    const shown = st.tkDaysAll ? days : days.slice(0, 7), more = days.length - shown.length;
+    return h('section', { class: 'la-sec', id: 'la-tk-days' },
+      h('h3', { class: 'la-h' }, 'By day'),
+      h('div', { class: 'la-panel' }, h('table', { class: 'la-t la-t-tk la-t-tkdays' }, tkColgroup(), tkHead('Day', false),
+        h('tbody', null, shown.map((d) => h('tr', { class: 'la-r', 'data-day': String(d.day) },
+          h('td', { class: 'la-c-name' }, h('div', { class: 'la-fname' }, dayLabel(d.day), String(d.day) === today ? h('span', { class: 'la-muted' }, ' · so far') : null)),
+          tkCells(d))))),
+        more > 0 || (st.tkDaysAll && days.length > 7) ? h('button', { class: 'la-more', type: 'button', 'data-k': 'tk-days-more', 'aria-expanded': String(st.tkDaysAll), onclick: () => { st.tkDaysAll = !st.tkDaysAll; draw(); } },
+          st.tkDaysAll ? 'Show only the last 7 days' : `Show ${int(more)} more days`) : null));
+  }
+
+  // 4. the rest of what TikTok counts, in one sentence
+  function tkAlso() {
+    const T = obj(rep().total), bits = [];
+    if (num(T.video_views)) {
+      const w = [num(T.views_2s) ? `${int(T.views_2s)} watched 2 seconds` : null, num(T.views_6s) ? `${int(T.views_6s)} watched 6 seconds` : null].filter(Boolean);
+      bits.push(`${plural(T.video_views, 'video view')}${w.length ? ' (' + w.join(', ') + ')' : ''}`);
+    }
+    for (const [k, one, many] of [['likes', 'like'], ['comments', 'comment'], ['shares', 'share'], ['follows', 'new follower'], ['view_content', 'page view seen by the pixel', 'page views seen by the pixel'],
+      ['add_to_cart', 'add to cart', 'adds to cart'], ['initiate_checkout', 'checkout started', 'checkouts started']]) if (num(T[k])) bits.push(plural(T[k], one, many));
+    if (!bits.length) return null;
+    return h('section', { class: 'la-lines' }, h('p', { class: 'la-line', id: 'la-tk-also' }, h('b', null, `Also counted by TikTok ${periodWords()}: `), bits.join(' · '), '.'));
+  }
+
+  // 5. how to read TikTok's report
+  function tkHelp() {
+    const R = rep(), evs = events(obj(R.total).conv_events), miss = num(R.missing_detail) || 0;
+    return h('details', { class: 'la-help', id: 'la-tk-help', open: st.help, ontoggle: (e) => { st.help = e.target.open; } },
+      h('summary', { class: 'la-fold' }, h('span', { class: 'la-fold-i' }, ic('chev')), h('b', null, 'How to read this')),
+      h('dl', { class: 'la-facts' }, TK.map(([, label, , tip]) => [h('dt', null, label), h('dd', null, tip)])),
+      h('ul', { class: 'la-notes' },
+        h('li', null, 'Every figure on this view is TikTok’s own, read from the ad account. Nothing here is counted or estimated by us; our chats, customers and money are under “Our own count”.'),
+        evs.length ? h('li', null, `A conversion is the event each ad is set to get. ${periodWords().replace(/^./, (c) => c.toUpperCase())}: ${evWords(evs)}.`) : null,
+        h('li', null, 'TikTok keeps adding late conversions and payments to the day of the click for about a week, so the last days can still grow.'),
+        h('li', null, 'A day is the ad account’s day (UTC+2, the same as Beirut in winter). When TikTok rejects an ad, the figures of its last day can stay a little short.'),
+        miss ? h('li', null, `${plural(miss, 'day')} with spend could not be read in full; payments and video views leave ${miss === 1 ? 'it' : 'them'} out.`) : null));
+  }
+  function tkMissing() {
+    return h('div', { class: 'la-state', id: 'la-tk-missing' },
+      h('p', { class: 'la-state-t' }, 'TikTok’s report could not be read just now.'),
+      h('p', { class: 'la-muted' }, 'Our own count is still here.'),
+      h('button', { class: 'btn', type: 'button', 'data-k': 'tk-retry', onclick: () => { st.sig = ''; load(true); } }, 'Retry'), ' ',
+      h('button', { class: 'btn', type: 'button', 'data-k': 'tk-own', onclick: () => setView('own') }, 'Show our own count'));
   }
 
   // ---------- cells shared by the three tables
@@ -387,8 +563,23 @@
           hidden.length ? h('button', { class: 'la-more', type: 'button', 'data-k': 'more-ads', 'aria-expanded': String(st.showOff), onclick: () => { st.showOff = !st.showOff; draw(); } },
             st.showOff ? 'Hide the ads that are off' : `Show ${int(hidden.length)} more`, st.showOff ? null : h('span', { class: 'la-muted' }, ' (off, no spend recorded)')) : null));
   }
+  function flashRow(sel) {
+    const n = root && root.querySelector(sel);
+    if (!n) return false;
+    n.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    n.classList.add('flash'); setTimeout(() => n.classList.remove('flash'), 2200);
+    return true;
+  }
   function showAd(k) {
     if (!k) return;
+    if (st.view === 'tiktok') {   // the same ad in TikTok's list, when TikTok delivered it in this period
+      const list = rep() ? rows(rep().ads) : [], i = list.findIndex((x) => x.ad_key === k);
+      if (i >= 0) {
+        if (!st.tkAll && (i >= 12 || st.tkSort.key !== 'spend' || st.tkSort.dir !== -1)) { st.tkAll = true; draw(); }
+        if (flashRow(`tr[data-tkad="${CSS.escape(String(list[i].ad_id))}"]`)) return;
+      }
+      st.view = 'own'; persist(); draw();
+    }
     const a = adsAll().find((x) => x.ad_key === k);
     if (a && folded(a) && !st.showOff) { st.showOff = true; draw(); }
     const n = root && root.querySelector(`tr[data-ad="${CSS.escape(String(k))}"]`);
@@ -498,6 +689,7 @@
   }
   function peopleOpen(filter) {
     const P = st.ppl;
+    if (st.view !== 'own') { st.view = 'own'; persist(); }   // the people list belongs to our own count
     P.open = true; P.filter = Object.assign({}, obj(filter)); P.q = '';
     draw(); loadPeople(true);
     const n = root && root.querySelector('#la-people'); if (n) n.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -513,6 +705,7 @@
   // typing Meta spend: in place under the Meta row, never a modal
   function openSpend(adKey) {
     const p = periodDates(st.period);
+    if (st.view !== 'own') { st.view = 'own'; persist(); }
     if (!st.spend) st.spend = { ad_key: adKey || '', usd: '', from: p.from, to: p.to, busy: false, error: '' };
     else st.spend.ad_key = adKey || st.spend.ad_key;
     draw();
@@ -576,10 +769,20 @@
     const f = obj(D().fresh), sp = obj(f.spend_read_at);
     const bits = [f.refreshed_at ? 'Chats counted at ' + when(f.refreshed_at) : null, sp.tiktok ? 'TikTok spend read at ' + when(sp.tiktok) : null, sp.google ? 'Google at ' + when(sp.google) : null,
       sp.meta ? 'Meta at ' + when(sp.meta) : null].filter(Boolean);
-    return h('footer', { class: 'la-foot la-muted' }, bits.length ? bits.join(', ') + '. ' : null, h('span', { class: 'la-hide-s' }, 'Keys: 1–4 period, R refresh, / search people, J/K move in the list, Enter opens the chat, Esc back.'));
+    if (st.view === 'tiktok') {
+      const at = rep() && rep().read_at;
+      return h('footer', { class: 'la-foot la-muted' }, at ? 'TikTok’s figures read at ' + when(at) + '. ' : null, h('span', { class: 'la-hide-s' }, 'Keys: 1–4 period, T TikTok’s report, O our own count, R refresh, Esc back.'));
+    }
+    return h('footer', { class: 'la-foot la-muted' }, bits.length ? bits.join(', ') + '. ' : null, h('span', { class: 'la-hide-s' }, 'Keys: 1–4 period, T TikTok’s report, O our own count, R refresh, / search people, J/K move in the list, Enter opens the chat, Esc back.'));
   }
 
   // ---------- navigation inside the page
+  function setView(v) {
+    if (st.view === v || !VIEWS.some((x) => x[0] === v)) return;
+    st.view = v; persist(); st.scroll = 0; st.spend = null;
+    draw();
+    const b = root && root.querySelector('.la-body'); if (b) b.scrollTop = 0;
+  }
   function setPeriod(k) {
     if (st.period === k) return;
     st.period = k; persist(); st.data = null; st.sig = ''; st.stale = ''; st.error = ''; st.spend = null; st.ppl.key = '';
@@ -601,9 +804,11 @@
     const p = PERIODS.find((x) => x[2] === k);
     if (p) { e.preventDefault(); setPeriod(p[0]); return; }
     if (k === 'r' || k === 'R') { e.preventDefault(); st.sig = ''; load(true); return; }
+    if (k === 't' || k === 'T') { e.preventDefault(); setView('tiktok'); return; }
+    if (k === 'o' || k === 'O') { e.preventDefault(); setView('own'); return; }
     if (k === '/') { e.preventDefault(); if (!st.ppl.open) peopleOpen({}); const n = root.querySelector('#laSearch'); if (n) n.focus(); return; }
-    if ((k === 'j' || k === 'J' || k === 'k' || k === 'K') && st.ppl.open) { e.preventDefault(); movePeople(k.toLowerCase() === 'j' ? 1 : -1); return; }
-    if (k === 'Enter' && st.ppl.cur >= 0 && st.ppl.open && !(t && t.closest && t.closest('button, a, summary'))) {
+    if ((k === 'j' || k === 'J' || k === 'k' || k === 'K') && st.ppl.open && st.view === 'own') { e.preventDefault(); movePeople(k.toLowerCase() === 'j' ? 1 : -1); return; }
+    if (k === 'Enter' && st.ppl.cur >= 0 && st.ppl.open && st.view === 'own' && !(t && t.closest && t.closest('button, a, summary'))) {
       const r = st.ppl.rows[st.ppl.cur]; if (r) { e.preventDefault(); goChat(r.contact); }
     }
   }
