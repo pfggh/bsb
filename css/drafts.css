@@ -23,6 +23,7 @@
 .dr-line { display: flex; align-items: flex-start; gap: 8px; max-height: 120px; overflow-y: auto; }
 .dr-line > p { flex: 1; min-width: 0; padding: 3px 0; }
 .dr-done > svg.i { margin-top: 5px; color: var(--accent); }
+.dr-auto { color: var(--text-2); }
 
 /* chat list */
 .dr-mark { flex: none; }
