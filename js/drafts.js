@@ -1,4 +1,6 @@
-/* Teshrij Desk — AI drafts (switch: "AI drafts: Off / On", admins only).
+/* Teshrij Desk — the bot on the desk (switch for admins). The server says in which way it works (state.mode):
+ *   auto     "Autopilot": the bot answers and acts by itself; the desk shows only what needs a person, and one slim line while it answers.
+ *   approve  "AI drafts": a person approves every draft, as described here:
  * A bot drafts the answer and the action for a waiting customer; the person on the desk sees the draft above the message box
  * and presses Send, Edit or Dismiss. This file only shows the draft and passes the button on: the server (edge function
  * autopilot_desk) checks everything again and a separate worker sends. The sent message arrives through the desk's own refresh.
@@ -26,6 +28,7 @@
   const str = (v, n = 4500) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, n) : '');
   const list = (v) => (Array.isArray(v) ? v : []);
   const obj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const auto = () => !!st && st.mode === 'auto';
   const visible = () => !!st && st.state === 'on' && st.visible === true;
 
   // ---- safety: an error in here hides the drafts, says so in the technical log, and is over
@@ -61,7 +64,7 @@
   function cleanState(s) {
     if (!obj(s) || !['on', 'off', 'test'].includes(s.state)) throw new Bad(0, '');
     const w = obj(s.worker) ? s.worker : {};
-    return { state: s.state === 'on' ? 'on' : 'off', audience: s.audience === 'admins' ? 'admins' : 'all', visible: s.visible === true, can_switch: s.can_switch === true, worker_ok: s.worker_ok === true,
+    return { state: s.state === 'on' ? 'on' : 'off', mode: s.mode === 'auto' ? 'auto' : 'approve', audience: s.audience === 'admins' ? 'admins' : 'all', visible: s.visible === true, can_switch: s.can_switch === true, worker_ok: s.worker_ok === true,
       paused: w.paused === true, reason: str(w.pause_reason, 200), test: w.send === false, sent: Math.max(0, Number(s.sent_today) || 0) };
   }
   function cleanItems(a) {
@@ -69,7 +72,7 @@
     const byChat = new Map();   // one line per chat: the newest, as the server's "draft" gives it
     for (const x of a) {
       if (!obj(x) || !Number(x.id) || typeof x.contact !== 'string' || !x.contact) continue;
-      const it = { id: Number(x.id), contact: x.contact, status: str(x.status, 30), attention: x.attention === true, note: !!x.note_card && x.note_card !== '0', at: Date.parse(x.msg_at) || 0, upd: str(x.updated_at, 60) };
+      const it = { id: Number(x.id), contact: x.contact, status: str(x.status, 30), attention: x.attention === true, note: !!x.note_card && x.note_card !== '0', auto: x.auto === true, at: Date.parse(x.msg_at) || 0, upd: str(x.updated_at, 60) };
       if (!OPEN.has(it.status) && !it.attention && it.status !== 'done') continue;
       const was = byChat.get(it.contact);
       if (!was || it.at > was.at || (it.at === was.at && it.id > was.id)) byChat.set(it.contact, it);
@@ -80,7 +83,7 @@
     if (d == null) return null;
     if (!obj(d) || !Number(d.id) || !obj(d.view)) throw new Bad(0, '');
     const v = d.view, a = obj(v.action) ? v.action : null;
-    return { id: Number(d.id), status: str(d.status, 30), attention: d.attention === true, upd: str(d.updated_at, 60), note_card: !!v.note_card, trust: str(v.trust, 20), task: str(v.task, 300), note: str(v.note, 2000), after: str(v.state, 200),
+    return { id: Number(d.id), status: str(d.status, 30), attention: d.attention === true, upd: str(d.updated_at, 60), note_card: !!v.note_card, auto: v.auto === true, trust: str(v.trust, 20), task: str(v.task, 300), note: str(v.note, 2000), after: str(v.state, 200),
       problem: str(v.problem, 600), result: str(v.result, 600), fire: Date.parse(v.fire_at) || 0,
       action: a ? { what: str(a.what, 300), check: str(a.check, 500), ok: a.ok === true, about: str(a.about, 400), can: a.can !== false } : null,
       msgs: list(v.messages).filter(obj).map((m) => ({ text: str(m.text), made: !!m.delivery })),
@@ -124,7 +127,7 @@
   }
   const own = (d) => d.msgs.filter((m) => !m.made).map((m) => m.text);
   const typed = (c) => !!(c.d && c.ui.edit && c.ui.texts && c.ui.texts.some((t, i) => t !== own(c.d)[i]));
-  const inHand = () => !!cur && !!cur.d && (!!cur.ui.busy || cur.lost || typed(cur) || cur.d.status === 'armed' || cur.d.status === 'running');
+  const inHand = () => !!cur && !!cur.d && (!!cur.ui.busy || cur.lost || typed(cur) || (!cur.d.auto && (cur.d.status === 'armed' || cur.d.status === 'running')));
 
   function opened(contact) {
     stopCur();
@@ -181,6 +184,7 @@
     if (cur.lost) return;
     if (!d || closedIds.has(d.id) || !(OPEN.has(d.status) || d.attention || d.status === 'done')) return drop();
     if (cur.d && cur.d.id !== d.id && typed(cur) && cur.d.status === 'pending') { cur.lost = true; return; }
+    if (d.auto && typed(cur) && cur.d.status === 'pending') { cur.lost = true; return; }   // the bot took it while somebody was editing: their words stay
     const was = cur.d;
     if (!was || was.id !== d.id) { cur.ui = uiOf(d); cur.shownAt = Date.now(); clearTimeout(cur.doneT); cur.doneT = 0; }
     if (!was || was.id !== d.id || was.status !== d.status) {
@@ -199,8 +203,8 @@
   }
   function tick() {          // counting down or being sent: look every second
     clearTimeout(tickT);
-    if (!cur || !cur.d || cur.lost || cur.d.attention || !['armed', 'running'].includes(cur.d.status)) return;
-    tickT = setTimeout(safe(() => (document.hidden ? tick() : fetchDraft())), Date.now() - cur.since > 120000 ? 5000 : 1000);
+    if (!cur || !cur.d || cur.lost || cur.d.attention || !(cur.d.auto ? OPEN : new Set(['armed', 'running'])).has(cur.d.status)) return;
+    tickT = setTimeout(safe(() => (document.hidden ? tick() : fetchDraft())), Date.now() - cur.since > 120000 ? 5000 : cur.d.auto ? 2000 : 1000);
   }
 
   // ---- the buttons
@@ -240,13 +244,14 @@
     text.split('{link}').forEach((part, i) => { if (i) out.push(ctx.h('span', { class: 'dr-link', title: 'Becomes the customer’s own link when it is sent' }, '{link}')); if (part) out.push(part); });
     return out;
   }
+  const asleep = () => !!st && (!st.worker_ok || st.paused);
   function paintCard() {
     if (!cur || !cur.slot) return;
     const { slot, d, ui } = cur;
     const show = !!d && ((visible() && !dark) || inHand());
     if (slot.hidden === show) slot.hidden = !show;
     if (!show) { cur.key = ''; slot.replaceChildren(); return; }
-    const key = JSON.stringify([d.id, d.status, d.attention, d.msgs, d.action, d.after, d.warnings, d.note, d.task, d.problem, d.result, d.trust, d.final, cur.lost, ui.edit, ui.why, ui.other, ui.busy, ui.err, ui.min]);
+    const key = JSON.stringify([d.id, d.status, d.attention, d.msgs, d.action, d.after, d.warnings, d.note, d.task, d.problem, d.result, d.trust, d.final, d.auto, d.auto && asleep(), auto(), cur.lost, ui.edit, ui.why, ui.other, ui.busy, ui.err, ui.min]);
     if (key !== cur.key) {
       const top = slot.querySelector('.dr-body') ? slot.querySelector('.dr-body').scrollTop : 0;
       cur.key = key;
@@ -276,6 +281,7 @@
     const line = (cls, ...kids) => [h('div', { class: `dr-line ${cls}` }, ...kids), err].filter(Boolean);
     const x = (label, fn) => h('button', { class: 'icon-btn sm dr-x', type: 'button', title: label, 'aria-label': label, disabled: wait, onclick: safe(fn) }, icon('x', 'sm'));
     if (d.status === 'done') return line('dr-done', icon('check', 'sm'), h('p', { dir: 'auto', role: 'status' }, d.result ? `Done: ${d.result}` : 'Done'));
+    if (d.auto && !cur.lost && OPEN.has(d.status)) return line('dr-auto', h('p', { role: 'status' }, asleep() ? 'Autopilot is not running right now: this chat has no answer yet.' : 'Autopilot is answering…'));
     if (d.note_card && open) return line('dr-note', h('p', { dir: 'auto' }, h('b', null, 'Needs a person: '), [d.task, d.note].filter(Boolean).map(say).join(' ')), x('Close this note', () => act('dismiss')));
 
     const bad = d.attention && !OPEN.has(d.status), can = !d.action || d.action.can, mine = own(d);
@@ -330,15 +336,16 @@
         : btn('Edit', '', () => { ui.edit = true; ui.texts = mine.slice(); ui.err = ''; paintCard(); const a = cur.slot.querySelector('textarea'); if (a) { a.focus(); a.setSelectionRange(a.value.length, a.value.length); } }, wait));
       put(btn('Dismiss', 'ghost', () => { ui.why = true; ui.other = false; paintCard(); }, wait));
     }
-    if (open) parts.push(h('p', { class: 'dr-hint dr-asleep', hidden: true }, 'The drafter is not running right now: Send will not work until it is back.'));
+    if (open && auto() && d.problem) parts.push(h('p', { class: 'dr-err', dir: 'auto' }, d.problem));   // why the bot could not send it by itself
+    if (open) parts.push(h('p', { class: 'dr-hint dr-asleep', hidden: true }, `${auto() ? 'Autopilot' : 'The drafter'} is not running right now: Send will not work until it is back.`));
     if (err) parts.push(err);
     parts.push(foot);
     return parts;
   }
 
   // ---- drawing: the chat list (a small word on each chat with a draft) and the counter that jumps to the next one
-  const waiting = () => (visible() && !dark ? items.filter((x) => x.status === 'pending' || (x.attention && !OPEN.has(x.status))) : []);
-  const itemOf = (contact) => (visible() && !dark ? items.find((x) => x.contact === contact && x.status !== 'done') : null);
+  const waiting = () => (visible() && !dark ? items.filter((x) => (x.status === 'pending' && !x.auto) || (x.attention && !OPEN.has(x.status))) : []);
+  const itemOf = (contact) => (visible() && !dark ? items.find((x) => x.contact === contact && x.status !== 'done' && !(x.auto && OPEN.has(x.status))) : null);
   function markKey(contact) { const x = itemOf(contact); return x ? `${x.attention && !OPEN.has(x.status) ? 'bad' : x.note ? 'note' : 'draft'}` : ''; }
   function mark(contact) {
     const k = ctx && markKey(contact);
@@ -365,7 +372,7 @@
     if (!at || bar) return;
     // the counter shares the channel's line, so the list below never moves when it comes and goes
     const rowBox = ctx.h('div', { class: 'dr-ctx' });
-    counter = ctx.h('button', { class: 'dr-count', type: 'button', hidden: true, title: 'Go to the next chat with a draft', onclick: safe(jump) });
+    counter = ctx.h('button', { class: 'dr-count', type: 'button', hidden: true, onclick: safe(jump) });
     bar = ctx.h('div', { class: 'dr-bar', role: 'group', 'aria-label': 'AI drafts', hidden: true });
     at.replaceWith(rowBox); rowBox.append(at, counter); rowBox.after(bar);
   }
@@ -373,31 +380,33 @@
   const seg = (label, opts, on, fn, off) => ctx.h('div', { class: 'dr-seg', role: 'group', 'aria-label': label }, opts.map(([k, t]) =>
     ctx.h('button', { type: 'button', class: k === on ? 'on' : null, 'aria-pressed': String(k === on), disabled: off, onclick: safe(() => { if (k !== on) return fn(k); }) }, t)));
   function status() {
-    if (!st.worker_ok) return ['The drafter is not running', true];
+    if (auto() && st.state !== 'on') return st.worker_ok ? ['Ready', false] : ['Not ready: the bot is not running', true];
+    if (!st.worker_ok) return [auto() ? 'Autopilot is not running' : 'The drafter is not running', true];
     if (st.paused) return [`Paused${st.reason ? `: ${st.reason}` : ''}`, true];
-    return ['Drafter running', false];
+    return [auto() ? 'Autopilot running' : 'Drafter running', false];
   }
   function paintBar() {
     if (!bar) return;
     const n = waiting().length;
     counter.hidden = !n;
-    if (n && counter.textContent !== `Drafts: ${n}`) counter.textContent = `Drafts: ${n}`;
+    const says = `${auto() ? 'Needs a person' : 'Drafts'}: ${n}`;
+    if (n && counter.textContent !== says) { counter.textContent = says; counter.title = auto() ? 'Go to the next chat that needs a person' : 'Go to the next chat with a draft'; }
     const show = !!st && st.can_switch && !dark;
     bar.hidden = !show;
     if (!show) return;
-    const h = ctx.h, on = st.state === 'on', [say1, warn] = status();
-    const rest = on ? ` · ${n} waiting · ${st.sent} sent today${st.test ? ' · test: nothing is really sent' : ''}` : ' · the previous system answers';
-    put(bar, JSON.stringify([on, st.audience, say1, rest, sw]), () => [
-      h('div', { class: 'dr-row' }, h('b', null, 'AI drafts'), seg('AI drafts', [['off', 'Off'], ['on', 'On']], st.state, (k) => { sw.ask = k; sw.aud = st.audience; sw.err = ''; paintBar(); }, sw.busy)),
+    const h = ctx.h, on = st.state === 'on', name = auto() ? 'Autopilot' : 'AI drafts', [say1, warn] = status();
+    const rest = on ? ` · ${auto() ? `${n} need${n === 1 ? 's' : ''} a person` : `${n} waiting`} · ${st.sent} sent today${st.test ? ' · test: nothing is really sent' : ''}` : ' · the previous system answers';
+    put(bar, JSON.stringify([on, st.mode, st.audience, say1, rest, sw]), () => [
+      h('div', { class: 'dr-row' }, h('b', null, name), seg(name, [['off', 'Off'], ['on', 'On']], st.state, (k) => { sw.ask = k; sw.aud = st.audience; sw.err = ''; paintBar(); }, sw.busy)),
       sw.ask ? h('div', { class: 'dr-ask', role: 'alertdialog', 'aria-label': 'Are you sure?' },
-        h('p', null, sw.ask === 'on' ? 'Switch on? Version 2 stops answering by itself; the new agent drafts and a person approves.' : 'Switch off? Back to the previous system.'),
+        h('p', null, sw.ask === 'on' ? (auto() ? 'Switch on? The new agent answers customers and acts by itself: messages, links, replacements, sales. Version 2 stops.' : 'Switch on? Version 2 stops answering by itself; the new agent drafts and a person approves.') : 'Switch off? Back to the previous system.'),
         sw.ask === 'on' ? who(sw.aud, (k) => { sw.aud = k; paintBar(); }) : null,
         h('div', { class: 'dr-foot' }, btn(sw.busy ? 'One moment…' : sw.ask === 'on' ? 'Switch on' : 'Switch off', 'primary', () => flip(sw.ask, sw.ask === 'on' ? sw.aud : null), sw.busy), btn('Cancel', 'ghost', () => { sw.ask = ''; paintBar(); }, sw.busy)))
         : on ? who(st.audience, (k) => flip('on', k)) : null,
       sw.err ? h('p', { class: 'dr-err', role: 'alert' }, sw.err) : null,
       h('p', { class: 'dr-status', role: 'status' }, h('span', { class: warn ? 'dr-no' : null }, say1), rest)].filter(Boolean));
   }
-  const who = (aud, fn) => ctx.h('div', { class: 'dr-row' }, ctx.h('span', null, 'Who sees the drafts'), seg('Who sees the drafts', [['all', 'Everyone'], ['admins', 'Only admins']], aud, fn, sw.busy));
+  const who = (aud, fn) => ctx.h('div', { class: 'dr-row' }, ctx.h('span', null, auto() ? 'Who sees the bot’s notes' : 'Who sees the drafts'), seg(auto() ? 'Who sees the bot’s notes' : 'Who sees the drafts', [['all', 'Everyone'], ['admins', 'Only admins']], aud, fn, sw.busy));
   async function flip(state, audience) {
     if (sw.busy) return;
     sw.busy = true; sw.err = ''; paintBar();
